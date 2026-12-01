@@ -4,18 +4,22 @@ import os
 import numpy as np
 from PySide6.QtCore import Qt, Signal, QPointF, QSettings, QStandardPaths, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QKeySequence, QShortcut, QGuiApplication
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QGraphicsPixmapItem, QGraphicsScene,
-                               QGraphicsView, QGroupBox, QLabel, QMessageBox, QRadioButton, QScrollArea, QSlider,
-                               QSpinBox, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+                               QGraphicsPixmapItem, QGraphicsScene, QGraphicsView, QGroupBox, QLabel, QListWidget,
+                               QListWidgetItem, QMessageBox, QRadioButton, QScrollArea, QSlider, QSpinBox, QSplitter,
+                               QVBoxLayout, QWidget)
 
 import collagen_core as core
 from ml import fibermodel as FM
+from ml import fiberpack as FP
+from .common import APP_VERSION, resource
 from .page_params import Task
 from .widgets import Page, button, hint, banner, hbox
 from . import style
 
 FIBER, BACKGROUND = QColor(255, 96, 0), QColor(0, 150, 255)
 IMAGE_EXT = (".nd2", ".tif", ".tiff")
+IPAD_URL = "https://sviatoslavpisarev.github.io/CollagenAnalyzer/"
 
 
 def _gray_qimage(a):
@@ -229,6 +233,19 @@ class FiberModelPage(Page):
         gl.addWidget(self.ann_lbl)
         gl.addWidget(hbox(button("Save strokes…", "link", slot=self.save_strokes),
                           button("Load strokes…", "link", slot=self.load_strokes)))
+        cl.addWidget(g)
+
+        g = QGroupBox("Paint on an iPad")
+        gl = QVBoxLayout(g)
+        gl.addWidget(hint("Paint with the Apple Pencil in the Fiber Annotator (a free web app; Add to Home Screen "
+                          "and it works offline). Export images, send them to the iPad, paint, send the strokes back "
+                          "and import them here."))
+        gl.addWidget(hbox(button("Export images for iPad…", slot=self.export_ipad,
+                                 tip="Write a .fiberpack.json with the chosen images (and the strokes and model mask "
+                                     "so far) to send to the iPad"),
+                          button("Import iPad strokes…", slot=self.import_ipad,
+                                 tip="Read a .strokes.json from the Fiber Annotator")))
+        gl.addWidget(hbox(button("Get the iPad app", "link", slot=self.show_ipad_app)))
         cl.addWidget(g)
 
         g = QGroupBox("3. Train and check")
@@ -469,6 +486,177 @@ class FiberModelPage(Page):
             self._count()
             self.update_files()
             self.status.setText(f"{n} painted image(s) loaded.")
+
+    # ------------------------------------------------------------------ iPad
+    def show_ipad_app(self):
+        d = QDialog(self)
+        d.setWindowTitle("Fiber Annotator for iPad")
+        l = QVBoxLayout(d)
+        qr = QLabel()
+        pm = QPixmap(resource("assets", "ipad_qr.png"))
+        if not pm.isNull():
+            qr.setPixmap(pm.scaled(220, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        qr.setAlignment(Qt.AlignCenter)
+        l.addWidget(qr)
+        link = QLabel(f'<a href="{IPAD_URL}">{IPAD_URL}</a>')
+        link.setOpenExternalLinks(True)
+        link.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        link.setAlignment(Qt.AlignCenter)
+        l.addWidget(link)
+        t = QLabel("1. Scan the code with the iPad camera (or open the link in Safari).<br>"
+                   "2. In Safari tap <b>Share → Add to Home Screen</b>: it opens like an app and works offline.<br>"
+                   "3. Here: <b>Export images for iPad…</b>, send the file to the iPad (AirDrop, iCloud Drive), "
+                   "open it in the app and paint.<br>"
+                   "4. In the app: <b>Send strokes</b> (AirDrop back or save to iCloud Drive), then here: "
+                   "<b>Import iPad strokes…</b> and train.")
+        t.setWordWrap(True)
+        t.setTextFormat(Qt.RichText)
+        l.addWidget(t)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(d.reject)
+        l.addWidget(bb)
+        d.resize(520, 520)
+        d.exec()
+
+    def export_ipad(self):
+        self._store_current()
+        files = [self.file.itemData(i) for i in range(self.file.count()) if self.file.itemData(i)]
+        files = [f for f in files if os.path.exists(f)]
+        if not files:
+            QMessageBox.information(self, "Export for iPad", "Tick files in the Files step (or Browse for an image) "
+                                    "first.")
+            return
+        d = QDialog(self)
+        d.setWindowTitle("Export images for iPad")
+        l = QVBoxLayout(d)
+        l.addWidget(QLabel("Files:"))
+        lst = QListWidget()
+        painted = {k[0] for k in self.ann}
+        for i, f in enumerate(files):
+            it = QListWidgetItem(os.path.basename(f))
+            it.setData(Qt.UserRole, f)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if i < 8 or f in painted else Qt.Unchecked)
+            lst.addItem(it)
+        l.addWidget(lst, 1)
+        per = QSpinBox()
+        per.setRange(0, 20)
+        per.setValue(int(QSettings().value("fibermodel/ipad_per_file", 2)))
+        l.addWidget(hbox(QLabel("New images per file (spread over the depths)"), per))
+        inc = QCheckBox("Include the images already painted, with their strokes")
+        inc.setChecked(True)
+        l.addWidget(inc)
+        mdl = QCheckBox("Include the current model's mask (green), to correct where it is wrong")
+        mdl.setChecked(self.model is not None)
+        mdl.setEnabled(self.model is not None)
+        l.addWidget(mdl)
+        l.addWidget(hint("Each image adds about 1–3 MB. 10–20 images are plenty for a first model."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Export…")
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        l.addWidget(bb)
+        d.resize(560, 520)
+        if d.exec() != QDialog.Accepted:
+            return
+        chosen = [lst.item(i).data(Qt.UserRole) for i in range(lst.count())
+                  if lst.item(i).checkState() == Qt.Checked]
+        QSettings().setValue("fibermodel/ipad_per_file", per.value())
+        start = os.path.join(QSettings().value("fibermodel/ipad_dir", os.path.expanduser("~")),
+                             "fiber_images.fiberpack.json")
+        out, _ = QFileDialog.getSaveFileName(self, "Save image pack for the iPad", start, "Image pack (*.json)")
+        if not out:
+            return
+        if not out.endswith(".json"):
+            out += ".fiberpack.json"
+        QSettings().setValue("fibermodel/ipad_dir", os.path.dirname(out))
+        ann = {k: dict(labels=a["labels"]) for k, a in self.ann.items()} if inc.isChecked() else {}
+        self._run(Task(self._export_job, chosen, per.value(), ann, self.model if mdl.isChecked() else None,
+                       self.cut.value() / 100, self._P(), out), self._exported,
+                  "Preparing images for the iPad … (loading each file)")
+
+    def _export_job(self, files, per, ann, model, cut, P, out):
+        entries, keys = [], set()
+        want = {}
+        for k in ann:
+            want.setdefault(k[0], set()).add((k[1], k[2]))
+        for f in sorted(set(files) | set(want)):
+            if not os.path.exists(f):
+                continue
+            s, px, dz, times = core.load_stack(f, P.pixel_size, P.z_step, P.stack_axis, P.t_interval)
+            G = core.geometry(px, P)
+            frames = core.frames_to_analyse(s.shape, 1, 1)
+            pick = set(want.get(f, set()))
+            if f in files and per > 0 and frames:
+                n = len(frames)                       # evenly spread, e.g. 2 of 30 depths → 7 and 22
+                idx = np.unique(np.floor((np.arange(per) + 0.5) * n / per).astype(int)) if n > per else np.arange(n)
+                pick |= {tuple(frames[i]) for i in idx}
+            for t, z in sorted(pick):
+                flat = core.flatten(s[t, z], G["sigma_bg"])
+                lo, hi = np.percentile(flat, (1, 99.7))
+                gray = np.clip((flat - lo) / max(hi - lo, 1e-9) * 255, 0, 255).astype(np.uint8)
+                mask = None
+                if model is not None:
+                    mask = core.remove_small(FM.probability(flat, px, model) > cut, G["min_obj_px"])
+                lab = ann.get((f, t, z), {}).get("labels")
+                entries.append(FP.pack_entry(f, t, z, px, gray, labels=lab, mask=mask))
+                keys.add((f, t, z))
+        if not entries:
+            raise ValueError("no images to export")
+        FP.write_pack(out, entries, APP_VERSION)
+        return out, len(entries), os.path.getsize(out)
+
+    def _exported(self, r):
+        out, n, size = r
+        self.status.setText(f"Exported {n} image(s) to {os.path.basename(out)} ({size / 1e6:.1f} MB).")
+        QMessageBox.information(self, "Export for iPad",
+                                f"{n} image(s) saved to\n{out}\n({size / 1e6:.1f} MB)\n\nSend it to the iPad (AirDrop, "
+                                "iCloud Drive) and open it in the Fiber Annotator (Get the iPad app).")
+
+    def import_ipad(self):
+        self._store_current()
+        p, _ = QFileDialog.getOpenFileName(self, "Import iPad strokes",
+                                           QSettings().value("fibermodel/ipad_dir", os.path.expanduser("~")),
+                                           "Strokes (*.json)")
+        if not p:
+            return
+        try:
+            items = FP.read_strokes(p)
+        except Exception as e:
+            QMessageBox.warning(self, "Import iPad strokes", f"Could not read the file:\n{e}")
+            return
+        here = {os.path.basename(self.file.itemData(i)): self.file.itemData(i) for i in range(self.file.count())
+                if self.file.itemData(i)}
+        n, cleared, moved, missing = 0, 0, 0, []
+        for path, t, z, px, lab in items:
+            if not os.path.exists(path) and os.path.basename(path) in here:   # painted on another computer's copy
+                path, moved = here[os.path.basename(path)], moved + 1
+            key = (path, t, z)
+            if lab.any():
+                old = self.ann.get(key, {})
+                flat = old.get("flat") if old.get("flat") is not None and old["flat"].shape == lab.shape else None
+                self.ann[key] = dict(labels=lab, px=px, flat=flat)
+                n += 1
+                if not os.path.exists(path):
+                    missing.append(os.path.basename(path))
+            elif self.ann.pop(key, None) is not None:
+                cleared += 1
+        if self.cur is not None:
+            key = (self.cur["path"], self.cur["t"], self.cur["z"])
+            lab = self.ann[key]["labels"] if key in self.ann else np.zeros(self.cur["flat"].shape, np.uint8)
+            if key in self.ann:
+                self.ann[key]["flat"] = self.cur["flat"]
+            self.canvas.set_image(self.cur["gray"], lab)
+            self.update_overlay()
+        QSettings().setValue("fibermodel/ipad_dir", os.path.dirname(p))
+        self._count()
+        self.update_files()
+        msg = f"Imported strokes of {n} image(s)" + (f"; {cleared} image(s) cleared on the iPad" if cleared else "") + \
+              (f"; {moved} matched by file name" if moved else "") + "."
+        if missing:
+            msg += (" Not on this computer (needed for training): " + ", ".join(sorted(set(missing))[:5]) +
+                    ("…" if len(set(missing)) > 5 else ""))
+        self.status.setText(msg)
 
     # ------------------------------------------------------------------ training / checking
     def _train_job(self, items, P):
