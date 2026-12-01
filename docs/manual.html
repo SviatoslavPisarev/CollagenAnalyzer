@@ -552,6 +552,25 @@ train again. The out-of-bag accuracy is measured on the painted pixels only — 
 mask as before. The settings sheet records the model and the ±10 % QC columns move the cutoff. Analyse every file you
 compare with the same model, and keep the background flattening setting the model was trained with. A model takes about
 3 s more per 1024 × 1024 image.</p>
+<p><b>Paint on an iPad (Fiber Annotator).</b> Painting is easier with an Apple Pencil. The Fiber Annotator is a small web app
+for the iPad: open <b>sviatoslavpisarev.github.io/CollagenAnalyzer</b> in Safari (or <i>Get the iPad app</i> on the Fiber model
+page shows a QR code to scan), then <b>Share → Add to Home Screen</b>; it then opens like an app and works offline.</p>
+<img class="shot" src="img/ipad_annotator.png" width="760">
+<p class="cap">The Fiber Annotator on an iPad: fiber strokes orange, background blue.</p>
+<ol>
+<li>On the computer: Fiber model → <b>Export images for iPad…</b>. Choose the files and how many images per file (spread over
+the depths). Images you already painted go along with their strokes, and the current model's mask can be included (green) so
+you can correct it. This writes one <code>.fiberpack.json</code> file.</li>
+<li>Send it to the iPad (AirDrop, iCloud Drive, OneDrive, e-mail) and tap <b>Open pack</b> in the app.</li>
+<li>Paint: the <b>Pencil</b> draws, <b>fingers</b> move and pinch-zoom (so the hand can rest on the screen), a two-finger tap
+undoes. Tools: Fiber, Background, Eraser, brush size; <i>View</i> has brightness, contrast, “faint fibers” (gamma), stroke
+opacity and the model mask; hold <i>Peek</i> to hide the strokes. Without a Pencil one finger draws and two fingers move.
+Strokes are saved on the iPad as you go, also when the app is closed.</li>
+<li><b>Send strokes</b> → AirDrop to the computer or save to iCloud Drive. On the computer: <b>Import iPad strokes…</b>, then
+train. Images are matched by file; if the files are in another folder on this computer, they are matched by file name.</li>
+</ol>
+<p>The iPad only gets the flattened 8-bit images, never the original .nd2 files; nothing is uploaded anywhere — the app runs on
+the iPad itself.</p>
 <h2 id="controls" class="newpage"><a name="controls"></a>18. Sham controls and statistics</h2>
 <p>Every file gets a <b>group</b> (column <code>arm</code>), read from the names of its sample's After files:</p>
 <table>

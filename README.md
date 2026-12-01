@@ -88,6 +88,11 @@ On the **Fiber model** page you paint a few fiber / background strokes on some i
 (random forest on multi-scale filter responses) and check its mask against the ridge + Otsu mask. Saved, it replaces the
 ridge threshold for new runs (Settings step → Fiber threshold → Trained fiber model). See section 17.
 
+**Paint on an iPad:** the [Fiber Annotator](https://sviatoslavpisarev.github.io/CollagenAnalyzer/) is a small web app
+(`annotator/`) for painting the strokes with the Apple Pencil. Fiber model → *Export images for iPad…* writes a
+`.fiberpack.json`; open it in the app (Safari → Share → Add to Home Screen, works offline), paint, *Send strokes*, and
+*Import iPad strokes…* on the computer.
+
 ### Experiment Planner (new)
 
 The **Experiment Planner** page pairs each After-AMF file with its sample's Before-AMF file, models how the AMF and
