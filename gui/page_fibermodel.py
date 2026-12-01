@@ -625,20 +625,87 @@ class FiberModelPage(Page):
         except Exception as e:
             QMessageBox.warning(self, "Import iPad strokes", f"Could not read the file:\n{e}")
             return
-        here = {os.path.basename(self.file.itemData(i)): self.file.itemData(i) for i in range(self.file.count())
-                if self.file.itemData(i)}
-        n, cleared, moved, missing = 0, 0, 0, []
-        for path, t, z, px, lab in items:
-            if not os.path.exists(path) and os.path.basename(path) in here:   # painted on another computer's copy
-                path, moved = here[os.path.basename(path)], moved + 1
-            key = (path, t, z)
+        QSettings().setValue("fibermodel/ipad_dir", os.path.dirname(p))
+        # find the image files: as saved, among the files listed here, or in a folder you choose
+        here = {}
+        for i in range(self.file.count()):
+            f = self.file.itemData(i)
+            if f:
+                here.setdefault(os.path.basename(f), f)
+        for it in items:
+            if not os.path.exists(it["path"]) and os.path.basename(it["path"]) in here:
+                it["path"], it["renamed"] = here[os.path.basename(it["path"])], True
+        lost = sorted({os.path.basename(it["path"]) for it in items if not os.path.exists(it["path"])})
+        if lost:
+            r = QMessageBox.question(self, "Import iPad strokes",
+                                     f"{len(lost)} image file(s) painted on the iPad are not in the Files step, e.g. "
+                                     f"{', '.join(lost[:3])}.\n\nChoose the folder that contains them? (Its "
+                                     "subfolders are searched too.)")
+            if r == QMessageBox.Yes:
+                d = QFileDialog.getExistingDirectory(self, "Folder with the images painted on the iPad",
+                                                     QSettings().value("fibermodel/ipad_images",
+                                                                       os.path.expanduser("~")))
+                if d:
+                    QSettings().setValue("fibermodel/ipad_images", d)
+                    found = self._find_files(d, set(lost))
+                    for it in items:
+                        if not os.path.exists(it["path"]) and os.path.basename(it["path"]) in found:
+                            it["path"], it["renamed"] = found[os.path.basename(it["path"])], True
+        if any(it.get("check") is not None and os.path.exists(it["path"]) for it in items):
+            self._run(Task(self._verify_job, items, self._P()), self._imported,
+                      "Checking the painted planes against the files …")
+        else:
+            self._imported((items, {}))
+
+    @staticmethod
+    def _find_files(folder, names, limit=50000):
+        found, seen = {}, 0
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for f in files:
+                seen += 1
+                if f in names and f not in found:
+                    found[f] = os.path.join(root, f)
+            if len(found) == len(names) or seen > limit:
+                break
+        return found
+
+    def _verify_job(self, items, P):
+        """Planes painted on .nd2 files on the iPad: check (t, z) by the fingerprint; keep the flattened plane."""
+        todo = [it for it in items if it.get("check") is not None and os.path.exists(it["path"])]
+
+        def load(path):
+            s, px, dz, _ = core.load_stack(path, P.pixel_size, P.z_step, P.stack_axis, P.t_interval)
+            return s, px
+        loaded = FP.match_planes(todo, load)
+        flats = {}
+        for it in todo:
+            if it.get("bad") or not it["labels"].any():
+                continue
+            s, px = loaded[it["path"]]
+            flats[(it["path"], it["t"], it["z"])] = core.flatten(s[it["t"], it["z"]], core.geometry(px, P)["sigma_bg"])
+        return items, flats
+
+    def _imported(self, r):
+        items, flats = r
+        n = cleared = renamed = moved = 0
+        bad, missing = [], []
+        for it in items:
+            if it.get("bad"):
+                bad.append(it.get("name") or os.path.basename(it["path"]))
+                continue
+            key, lab = (it["path"], it["t"], it["z"]), it["labels"]
+            renamed += bool(it.get("renamed"))
+            moved += bool(it.get("moved"))
             if lab.any():
                 old = self.ann.get(key, {})
-                flat = old.get("flat") if old.get("flat") is not None and old["flat"].shape == lab.shape else None
-                self.ann[key] = dict(labels=lab, px=px, flat=flat)
+                flat = flats.get(key)
+                if flat is None and old.get("flat") is not None and old["flat"].shape == lab.shape:
+                    flat = old["flat"]
+                self.ann[key] = dict(labels=lab, px=it["px"], flat=flat)
                 n += 1
-                if not os.path.exists(path):
-                    missing.append(os.path.basename(path))
+                if not os.path.exists(it["path"]):
+                    missing.append(os.path.basename(it["path"]))
             elif self.ann.pop(key, None) is not None:
                 cleared += 1
         if self.cur is not None:
@@ -648,15 +715,22 @@ class FiberModelPage(Page):
                 self.ann[key]["flat"] = self.cur["flat"]
             self.canvas.set_image(self.cur["gray"], lab)
             self.update_overlay()
-        QSettings().setValue("fibermodel/ipad_dir", os.path.dirname(p))
         self._count()
         self.update_files()
         msg = f"Imported strokes of {n} image(s)" + (f"; {cleared} image(s) cleared on the iPad" if cleared else "") + \
-              (f"; {moved} matched by file name" if moved else "") + "."
+              (f"; {renamed} found by file name" if renamed else "") + \
+              (f"; {moved} plane number(s) corrected" if moved else "") + "."
         if missing:
             msg += (" Not on this computer (needed for training): " + ", ".join(sorted(set(missing))[:5]) +
                     ("…" if len(set(missing)) > 5 else ""))
+        if bad:
+            msg += f" Skipped {len(bad)} image(s) whose plane could not be found in the file on this computer."
         self.status.setText(msg)
+        if bad:
+            QMessageBox.warning(self, "Import iPad strokes",
+                                "These painted images do not match any plane of the file with the same name on this "
+                                "computer (a different file with the same name?), so they were skipped:\n\n" +
+                                "\n".join(bad[:10]) + ("\n…" if len(bad) > 10 else ""))
 
     # ------------------------------------------------------------------ training / checking
     def _train_job(self, items, P):

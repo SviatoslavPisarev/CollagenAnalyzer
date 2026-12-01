@@ -8,7 +8,10 @@ Desktop → iPad: an image pack  (*.fiberpack.json)
                  "model":  PNG data URL or null (mask of the current model, for correcting it)}]}
 iPad → desktop: strokes  (*.strokes.json)
     {"kind": "collagen-analyzer-fiber-strokes", "version": 1, "created",
-     "images": [{"id", "name", "key", "px", "w", "h", "labels": PNG data URL}]}
+     "images": [{"id", "name", "key", "px", "w", "h", "labels": PNG data URL,
+                 "source": "nd2" and "check": [36 raw values] for images opened from .nd2 files on the iPad}]}
+    Images opened from .nd2 files on the iPad carry only the file name as key.path; the computer finds the file
+    and checks with `check` (raw values on a 6 × 6 grid, see fingerprint()) that (t, z) is the same plane.
 
 Labels PNG: the red channel holds 100 × the label of each pixel (0 = not painted, 100 = fiber, 200 =
 background); alpha is 255 everywhere. Reading rounds to the nearest of 0 / 100 / 200, so small changes by
@@ -91,7 +94,8 @@ def write_pack(path, entries, app_version=""):
 
 
 def read_strokes(path):
-    """[(path, t, z, px, labels)] from a strokes file of the iPad annotator (or a pack, for its labels)."""
+    """[{path, t, z, px, labels, check, name}] from a strokes file of the iPad annotator (or a pack, for its
+    labels). check is None unless the image was opened from an .nd2 file on the iPad."""
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
     if not isinstance(doc, dict) or doc.get("kind") not in (STROKES_KIND, PACK_KIND):
@@ -106,5 +110,41 @@ def read_strokes(path):
         if lab.shape != (int(im["h"]), int(im["w"])):
             raise ValueError(f"{im.get('name')}: labels have the wrong size")
         k = im["key"]
-        out.append((str(k["path"]), int(k["t"]), int(k["z"]), float(im["px"]), lab))
+        out.append(dict(path=str(k["path"]), t=int(k["t"]), z=int(k["z"]), px=float(im.get("px") or 0),
+                        labels=lab, check=im.get("check"), name=im.get("name", "")))
     return out
+
+
+def fingerprint(plane):
+    """Raw values on a 6 × 6 grid (same positions as the iPad annotator's ND2.fingerprint)."""
+    h, w = plane.shape
+    return [float(plane[int((j + .5) * h / 6), int((i + .5) * w / 6)]) for j in range(6) for i in range(6)]
+
+
+def match_planes(items, load):
+    """Check items with a fingerprint against the real files.
+
+    load(path) -> (stack (T, Z, Y, X), px). For each item: ok if the plane at (t, z) has the same fingerprint;
+    otherwise the plane with that fingerprint is searched in the file (item gets the new t, z and moved=True);
+    if none matches, bad=True. Items get px from the file. Returns {path: (stack, px)} of the loaded files."""
+    loaded = {}
+    for it in items:
+        if it.get("check") is None:
+            continue
+        if it["path"] not in loaded:
+            loaded[it["path"]] = load(it["path"])
+        arr, px = loaded[it["path"]]
+        it["px"] = px
+        want = np.asarray(it["check"], float)
+        if arr.shape[2:] != it["labels"].shape:
+            it["bad"] = True
+            continue
+        ok = lambda t, z: np.allclose(fingerprint(arr[t, z]), want, rtol=0, atol=1e-3)   # noqa: E731
+        if it["t"] < arr.shape[0] and it["z"] < arr.shape[1] and ok(it["t"], it["z"]):
+            continue
+        hit = next(((t, z) for t in range(arr.shape[0]) for z in range(arr.shape[1]) if ok(t, z)), None)
+        if hit is None:
+            it["bad"] = True
+        else:
+            it["t"], it["z"], it["moved"] = hit[0], hit[1], True
+    return loaded
