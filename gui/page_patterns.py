@@ -77,10 +77,15 @@ class PatternsPage(Page):
             it.setData(Qt.UserRole, f)
             it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if f in PT.DEFAULT_FEATURES else Qt.Unchecked)
+            if f == "fiber_len_mean_um":
+                it.setToolTip("Mean length of the fiber segments (centerline pieces between free ends and branch "
+                              "points) anchored in the tile; whole segments are measured, even where they run on "
+                              "into the next tile. Tiles without a segment have no value and are left out when "
+                              "this is ticked. Needs tile tables from this version or later.")
             self.feat_list.addItem(it)
         self.feat_list.setMaximumHeight(190)
         gl.addWidget(self.feat_list)
-        self.log_sizes = QCheckBox("Log scale for pore size, fiber thickness and reflectance")
+        self.log_sizes = QCheckBox("Log scale for pore size, fiber thickness, segment length and reflectance")
         self.log_sizes.setChecked(True)
         gl.addWidget(self.log_sizes)
         gl.addWidget(hint("Reflectance depends on laser power and gain: include it only if those were the same for "
@@ -303,6 +308,9 @@ class PatternsPage(Page):
         feats = self.features()
         if len(feats) < 2:
             raise ValueError("Tick at least two metrics (section 2).")
+        absent = [PT.FEAT[it.data(Qt.UserRole)][1] for it in
+                  (self.feat_list.item(i) for i in range(self.feat_list.count()))
+                  if it.checkState() == Qt.Checked and it.data(Qt.UserRole) not in self.tiles]
         sel, notes = PT.select(self.tiles, self.excl_tiles.isChecked(), self.excl_qc.isChecked())
         Z, idx, mu, sd = PT.matrix(sel, feats, self.log_sizes.isChecked())
         if len(Z) < 20:
@@ -310,6 +318,9 @@ class PatternsPage(Page):
         dropped = len(sel) - len(Z)
         if dropped:
             notes.append(f"{dropped} tile(s) with a missing value left out")
+        if absent:
+            notes.append(f"not in the loaded tile tables, so not used: {', '.join(absent)} "
+                         f"(re-run the analysis to add it)")
         return feats, sel, Z, idx, notes
 
     # ------------------------------------------------------------------ actions

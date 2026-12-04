@@ -1050,15 +1050,17 @@ def _segments(sk, valid):
     measure each piece with the Vossepoel-Smeulders chain code (as skeleton_length), adding the
     step from each end to its branch point.
     Returns (labels, lengths_px [index 0 unused], touches_excluded_area, n_branch_points_touched,
-    intersects_analysed_area, anchor_in_analysed_area); the anchor of a piece is its first
-    pixel in raster order (used to count pieces per area without edge bias)."""
+    intersects_analysed_area, anchor_in_analysed_area, anchor_flat_index); the anchor of a piece
+    is its first pixel in raster order (used to count pieces per area without edge bias, and to
+    assign each piece to exactly one tile)."""
     nbr = ndi.convolve(sk.astype(np.uint8), _K8, mode="constant") * sk
     junc = sk & (nbr >= 3)
     seg = sk & ~junc
     lab, n = ndi.label(seg, structure=np.ones((3, 3)))
     L = np.zeros(n + 1)
     if n == 0:
-        return lab, L, np.zeros(1, bool), np.zeros(1, int), np.zeros(1, bool), np.zeros(1, bool)
+        return (lab, L, np.zeros(1, bool), np.zeros(1, int), np.zeros(1, bool), np.zeros(1, bool),
+                np.full(1, -1, np.int64))
     h = (lab[:, :-1] > 0) & (lab[:, :-1] == lab[:, 1:]); np.add.at(L, lab[:, :-1][h], 0.980)
     v = (lab[:-1, :] > 0) & (lab[:-1, :] == lab[1:, :]); np.add.at(L, lab[:-1, :][v], 0.980)
     a, b, c, d = lab[:-1, :-1], lab[:-1, 1:], lab[1:, :-1], lab[1:, 1:]
@@ -1092,7 +1094,9 @@ def _segments(sk, valid):
     ids, first = np.unique(flat[nz], return_index=True)
     anchor = np.zeros(n + 1, bool)
     anchor[ids] = valid.ravel()[nz[first]]
-    return lab, L, bad, n_j, inside, anchor
+    apos = np.full(n + 1, -1, np.int64)
+    apos[ids] = nz[first]
+    return lab, L, bad, n_j, inside, anchor, apos
 
 
 def fiber_segments(mask, valid, min_px, hole_px, prune_iter=4, return_labels=False):
@@ -1107,20 +1111,21 @@ def fiber_segments(mask, valid, min_px, hole_px, prune_iter=4, return_labels=Fal
       bad      touches the excluded area (may continue outside; not used for length statistics)
       inside   has at least one pixel in the analysed area
       anchor   its anchor pixel lies in the analysed area (unbiased counting rule)
+      apos     flat (raster) index of its anchor pixel in the image
       sk       the pruned centerline (whole image)
       lab, bad_lut   label image of the pieces and per-label 'bad' flag (only with return_labels)"""
     sk = morphology.thin(morphology.skeletonize(_fill_small_holes(mask, hole_px)))
     for _ in range(prune_iter):
-        lab, L, _, n_j, _, _ = _segments(sk, valid)
+        lab, L, _, n_j, _, _, _ = _segments(sk, valid)
         spur = (n_j == 1) & (L < min_px)
         spur[0] = False
         if not spur.any():
             break
         sk = morphology.thin(sk & ~spur[lab])
-    lab, L, bad, _, inside, anchor = _segments(sk, valid)
+    lab, L, bad, _, inside, anchor, apos = _segments(sk, valid)
     keep = L >= min_px
     keep[0] = False
-    out = dict(L=L[keep], bad=bad[keep], inside=inside[keep], anchor=anchor[keep], sk=sk)
+    out = dict(L=L[keep], bad=bad[keep], inside=inside[keep], anchor=anchor[keep], apos=apos[keep], sk=sk)
     if return_labels:          # label image of counted segments; bad_lut marks edge-touching ones
         out.update(lab=np.where(keep[lab], lab, 0), bad_lut=bad)
     return out
@@ -1235,8 +1240,14 @@ def analyse_slice(img, valid, thr, G, full=False):
     out.update(qcm)
     tiles = []
     if G.get("tiles", True):
+        # segments for the per-tile mean length: the same ones and weights as the image mean
+        # (not touching the excluded area), each assigned to the tile that holds its anchor pixel
+        ok_a = seg["anchor"][~bad_s]
+        ar, ac = np.divmod(seg["apos"][~bad_s][ok_a], img.shape[1])
+        tile_segs = (ar, ac, Lk[ok_a] * px, ws[ok_a])
         tiles, out["qc_bad_tiles_pct"] = QC.tile_table(img, valid, fib, mask, seg["sk"], lt, lt_f, o["theta_map"],
-                                                       o["coh_map"], lap, G["tile"], px, skeleton_length)
+                                                       o["coh_map"], lap, G["tile"], px, skeleton_length,
+                                                       segs=tile_segs)
     aux = dict(zsum=o["zsum"], n=o["n"], angle_hist=angle_hist(o["theta"]), lt_hist=lt_hist,
                fib_hist=fib_hist, seg_hist=seg_hist, tiles=tiles)
     if full:

@@ -18,6 +18,7 @@ FEATURES = [
     ("length_density_um_per_um2", "fiber length density", ("few fibers", "many fibers"), False),
     ("pore_lt_mean_um", "pore size", ("small pores", "large pores"), True),
     ("fiber_lt_mean_um", "fiber thickness", ("thin fibers", "thick fibers"), True),
+    ("fiber_len_mean_um", "fiber segment length (mean)", ("short fibers", "long fibers"), True),
     ("order_S", "alignment S", ("isotropic", "aligned"), False),
     ("coherency", "coherency", ("low coherency", "high coherency"), False),
     ("mean_reflectance", "reflectance", ("dim", "bright"), True),
