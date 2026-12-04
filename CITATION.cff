@@ -8,7 +8,7 @@ abstract: >-
   registered local change maps, quality checks and Bayesian experiment planning.
 type: software
 version: "1.4"
-date-released: "2026-12-01"
+date-released: "2026-12-04"
 license: MIT
 authors:
   - family-names: Pisarev
