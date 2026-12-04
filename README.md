@@ -5,7 +5,7 @@ Desktop app for Mac and Windows that measures the structure of collagen hydrogel
 It compares files before and after AMF treatment, across samples and across experiments, and makes figures and
 spreadsheets ready for papers.
 
-Matsui Lab · Hunter College (CUNY) · version 1.3
+Matsui Lab · Hunter College (CUNY) · version 1.4
 
 ![Results & Plots page](docs/img/plot_perfile.png)
 
@@ -89,9 +89,9 @@ On the **Fiber model** page you paint a few fiber / background strokes on some i
 ridge threshold for new runs (Settings step → Fiber threshold → Trained fiber model). See section 17.
 
 **Paint on an iPad:** the [Fiber Annotator](https://sviatoslavpisarev.github.io/CollagenAnalyzer/) is a small web app
-(`annotator/`) for painting the strokes with the Apple Pencil. Fiber model → *Export images for iPad…* writes a
-`.fiberpack.json`; open it in the app (Safari → Share → Add to Home Screen, works offline), paint, *Send strokes*, and
-*Import iPad strokes…* on the computer.
+(`annotator/`) for painting the strokes with the Apple Pencil (Safari → Share → Add to Home Screen, works offline). It opens
+**.nd2 files directly** (its own reader, `annotator/nd2.js`, checked against the `nd2` package) or a `.fiberpack.json` from
+Fiber model → *Export images for iPad…*. Paint, *Send strokes*, and *Import iPad strokes…* on the computer.
 
 ### Experiment Planner (new)
 

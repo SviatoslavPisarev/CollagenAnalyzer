@@ -7,7 +7,7 @@ abstract: >-
   before and after alternating-magnetic-field treatment with sham controls, gel-level statistics,
   registered local change maps, quality checks and Bayesian experiment planning.
 type: software
-version: "1.3"
+version: "1.4"
 date-released: "2026-12-01"
 license: MIT
 authors:

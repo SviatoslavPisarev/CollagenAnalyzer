@@ -100,11 +100,14 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 .item canvas { width: 64px; height: 64px; border-radius: 8px; background: #000; flex: none; object-fit: cover; }
 .item .t { flex: 1; min-width: 0; }
 .item .t b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.item .t span { font-size: 12px; color: var(--muted); }
+.item .t span { display: block; font-size: 12px; color: var(--muted); }
+.item .t span.fn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text2); }
 .badge { font-size: 11px; padding: 2px 7px; border-radius: 9px; background: var(--sunken); color: var(--muted); }
 .badge.ok { background: #1a2e20; color: var(--ok); }
 
 /* ---------- welcome ---------- */
+#missing { position: absolute; inset: 0; display: none; place-items: center; padding: 20px; background: #0a0d0f; }
+#missing.open { display: grid; }
 #welcome { position: fixed; inset: calc(var(--top) + var(--safe-t)) 0 0 0; display: none; place-items: center; z-index: 25;
   background: radial-gradient(1200px 700px at 30% 20%, #15262b 0%, var(--bg) 60%); padding: 24px; overflow-y: auto; }
 #welcome.open { display: grid; }
@@ -148,7 +151,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 <header id="top">
   <div class="logo"><svg class="i"><use href="#i-logo"/></svg></div>
   <div class="brand"><b>Fiber Annotator</b><span>Collagen Analyzer</span></div>
-  <button class="tbtn" id="b-open" title="Open an image pack (.fiberpack.json)"><svg class="i"><use href="#i-open"/></svg><span class="tlabel">Open pack</span></button>
+  <button class="tbtn" id="b-open" title="Open .nd2 files or an image pack (.fiberpack.json)"><svg class="i"><use href="#i-open"/></svg><span class="tlabel">Open</span></button>
   <div id="imgname">No images</div>
   <div class="nav">
     <button class="tbtn icon" id="b-prev" title="Previous image (←)"><svg class="i"><use href="#i-prev"/></svg></button>
@@ -175,7 +178,13 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <button class="tool" id="b-hide" title="Hide strokes while held"><svg class="i"><use href="#i-eye"/></svg>Peek</button>
 </nav>
 
-<main id="stage"><canvas id="cv"></canvas></main>
+<main id="stage"><canvas id="cv"></canvas>
+  <div id="missing"><div class="wcard" style="max-width:460px">
+    <h1 style="font-size:20px">Open the file again to see this image</h1>
+    <p><b id="missing-name"></b> is not open any more (the iPad closes files when the app is closed). Your strokes are
+      kept: open the same file again and carry on, or send the strokes as they are.</p>
+    <button class="tbtn primary" id="b-reopen" style="height:44px;padding:0 18px"><svg class="i"><use href="#i-open"/></svg>Open files</button>
+  </div></div></main>
 <footer id="status">
   <span id="st-counts">–</span><span id="st-zoom"></span><span id="st-hint"></span><span id="saved"></span>
 </footer>
@@ -201,12 +210,13 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
     <p>Teach the Collagen Analyzer which pixels are fiber: paint a few strokes on fibers and on the background here, send them
       back to the computer and train the fiber model there.</p>
     <ol class="steps">
-      <li><b>On the computer:</b> Collagen Analyzer → Fiber model → <b>Export images for iPad…</b></li>
-      <li><b>Send the .fiberpack.json file to this iPad</b> — AirDrop, iCloud Drive, OneDrive or e-mail.</li>
-      <li><b>Open pack</b> here, paint, then <b>Send strokes</b> (AirDrop back, or save to iCloud Drive).</li>
+      <li><b>Open your .nd2 files</b> — from iCloud Drive, OneDrive, a USB drive or AirDrop; several at once is fine. Every
+        plane of a stack becomes one image. (Or open an image pack the computer made: Fiber model → Export images for iPad….)</li>
+      <li><b>Paint</b> fiber and background strokes on a few planes of a few files.</li>
+      <li><b>Send strokes</b> — AirDrop to the computer, or save to iCloud Drive.</li>
       <li><b>On the computer:</b> Fiber model → <b>Import iPad strokes…</b> → Train.</li>
     </ol>
-    <button class="tbtn primary" id="b-open2" style="height:46px;padding:0 20px"><svg class="i"><use href="#i-open"/></svg>Open pack</button>
+    <button class="tbtn primary" id="b-open2" style="height:46px;padding:0 20px"><svg class="i"><use href="#i-open"/></svg>Open .nd2 files or a pack</button>
     <div class="legend"><span><i style="background:var(--fiber)"></i>Fiber — thin strokes along clear fibers</span>
       <span><i style="background:var(--back)"></i>Background — strokes in the gaps</span>
       <span>Pencil draws · fingers pan and zoom · two-finger tap = undo</span></div>
@@ -215,10 +225,11 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   </div>
 </section>
 
-<input type="file" id="file" accept=".json,application/json" hidden>
+<input type="file" id="file" multiple hidden>
 <div id="toast"></div>
 <div id="busy"><div id="busytext">Working…</div></div>
 
+<script src="nd2.js"></script>
 <script>
 "use strict";
 /* ===================== state ===================== */
@@ -231,6 +242,8 @@ const S = {
   tool: 1, size: 4, alpha: .7, showModel: false, finger: true, penSeen: false, peek: false,
   view: { s: 1, tx: 0, ty: 0 }, bright: 0, contrast: 0, gamma: 1,
   dirty: new Set(),      // ids with unsaved (to IndexedDB) labels
+  files: new Map(),      // .nd2 file name -> opened reader (only while the app is open)
+  thumbs: new Map(),     // id -> grey image of decoded .nd2 planes, for the list
 };
 const $ = (id) => document.getElementById(id);
 const cv = $("cv"), ctx = cv.getContext("2d");
@@ -284,27 +297,77 @@ function counts(lab) { let f = 0, b = 0; for (let i = 0; i < lab.length; i++) { 
 function fmt(n) { return n >= 10000 ? (n / 1000).toFixed(0) + "k" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n); }
 const cur = () => S.pack && S.pack.images[S.i];
 
-/* ===================== open a pack ===================== */
-$("b-open").onclick = $("b-open2").onclick = () => $("file").click();
+/* ===================== open a pack or .nd2 files ===================== */
+$("b-open").onclick = $("b-open2").onclick = $("b-reopen").onclick = () => $("file").click();
 $("file").onchange = async (e) => {
-  const f = e.target.files[0]; e.target.value = "";
-  if (!f) return;
-  busy(true, "Opening " + f.name + " …");
+  const files = [...e.target.files]; e.target.value = "";
+  if (!files.length) return;
+  const nd2 = files.filter((f) => /\.nd2$/i.test(f.name)), json = files.filter((f) => /\.json$/i.test(f.name));
+  const other = files.filter((f) => !nd2.includes(f) && !json.includes(f));
   try {
-    const text = await f.text();
-    const doc = JSON.parse(text);
-    if (doc.kind !== "collagen-analyzer-fiber-pack") throw new Error("This is not an image pack. On the computer use Fiber model → Export images for iPad…");
-    if (!doc.images || !doc.images.length) throw new Error("The pack has no images.");
-    if (S.pack && S.dirty.size) await flush();
-    await DB.clear("labels"); await DB.put("kv", "pack", text); await DB.put("kv", "pos", 0);
-    await usePack(doc, 0);
-    toast(`${doc.images.length} image(s) opened`);
+    if (nd2.length) await openND2(nd2);
+    else if (json.length) await openPack(json[0]);
+    if (other.length) alert("Not opened (only .nd2 files and image packs): " + other.map((f) => f.name).join(", "));
   } catch (err) { alert(err.message || String(err)); }
   busy(false);
 };
 
-async function usePack(doc, pos) {
+async function hasStrokes() {
+  if (!S.pack) return false;
+  return Object.values(S.counts || {}).some(([f, b]) => f + b > 0);
+}
+async function openPack(f) {
+  busy(true, "Opening " + f.name + " …");
+  const text = await f.text();
+  const doc = JSON.parse(text);
+  if (doc.kind !== "collagen-analyzer-fiber-pack") throw new Error("This is not an image pack. On the computer use Fiber model → Export images for iPad…");
+  if (!doc.images || !doc.images.length) throw new Error("The pack has no images.");
+  if (await hasStrokes() && !confirm("Open the new images? The strokes on the current images are removed from this iPad — send them first if you need them.")) return;
+  if (S.pack && S.dirty.size) await flush();
+  await DB.clear("labels"); await DB.put("kv", "pack", text); await DB.put("kv", "pos", 0);
+  S.files.clear();
+  await usePack(doc, 0);
+  toast(`${doc.images.length} image(s) opened`);
+}
+
+/* .nd2 files: one image per plane (t, z); positions and channels use index 0, like the computer.
+   The files stay in the browser only while the app is open; the session (planes and strokes) is kept. */
+async function openND2(files) {
+  const session = S.pack && S.pack.kind === "collagen-analyzer-nd2-session" ? S.pack : null;
+  if (!session && await hasStrokes() &&
+      !confirm("Open the .nd2 files? The strokes on the current images are removed from this iPad — send them first if you need them.")) return;
+  const doc = session || { kind: "collagen-analyzer-nd2-session", version: 1, created: new Date().toISOString().slice(0, 16).replace("T", " "), images: [] };
+  let added = 0, first = -1;
+  for (const f of files) {
+    busy(true, `Reading ${f.name} …`);
+    const info = await ND2.open(f);
+    if (!info.planes.length) throw new Error(f.name + ": no images found");
+    S.files.set(f.name, info);
+    const known = new Set(doc.images.map((m) => m.id));
+    for (const p of info.planes) {
+      const id = `${f.name}|${p.t}|${p.z}`;
+      if (first < 0) first = doc.images.findIndex((m) => m.id === id);
+      if (known.has(id)) continue;
+      doc.images.push({ id, name: `${f.name} · ${info.nT > 1 ? "t " + p.t + " · " : ""}z ${p.z}`, key: { path: f.name, t: p.t, z: p.z },
+        px: info.px, w: info.w, h: info.h, src: { file: f.name, size: f.size, seq: p.seq }, nZ: info.nZ, nT: info.nT,
+        image: null, labels: null, model: null });
+      if (first < 0) first = doc.images.length - 1;
+      added++;
+    }
+  }
+  if (!session) { if (S.pack && S.dirty.size) await flush(); await DB.clear("labels"); }
+  await DB.put("kv", "pack", JSON.stringify(doc));
+  const pos = first >= 0 ? first : 0;
+  await DB.put("kv", "pos", pos);
+  await usePack(doc, pos, true);
+  const planes = files.reduce((a, f) => a + S.files.get(f.name).planes.length, 0);
+  toast(`${files.length} file(s), ${planes} image(s)` + (added < planes ? " — earlier strokes kept" : ""));
+}
+async function saveSession() { if (S.pack && S.pack.kind === "collagen-analyzer-nd2-session") await DB.put("kv", "pack", JSON.stringify(S.pack)); }
+
+async function usePack(doc, pos, keepFiles) {
   S.pack = doc; S.cache.clear(); S.dirty.clear(); S.counts = {};
+  if (!keepFiles) S.files.clear();
   $("welcome").classList.remove("open");
   for (const im of doc.images) {                                  // counts for the list, from saved or packed labels
     const saved = await DB.get("labels", im.id);
@@ -314,11 +377,23 @@ async function usePack(doc, pos) {
   buildList();
 }
 
+class MissingFile extends Error {}
 async function record(idx) {
   const m = S.pack.images[idx];
   if (S.cache.has(m.id)) return S.cache.get(m.id);
   const w = m.w, h = m.h;
-  const gray = await pngChannel(m.image, w, h, 0);
+  let gray;
+  if (m.image) gray = await pngChannel(m.image, w, h, 0);
+  else {
+    const info = S.files.get(m.src.file);
+    if (!info || info.size !== m.src.size) throw new MissingFile(m.src.file);
+    const raw = await ND2.readPlane(info, m.src.seq);
+    gray = ND2.display(raw, w, h, m.px);
+    if (!m.check) { m.check = ND2.fingerprint(raw, w, h); saveSession(); }
+    const tw = 64, th = Math.max(1, Math.round(64 * h / w)), small = new Uint8Array(tw * th);   // list thumbnail
+    for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) small[y * tw + x] = gray[Math.floor(y * h / th) * w + Math.floor(x * w / tw)];
+    S.thumbs.set(m.id, { w: tw, h: th, g: small });
+  }
   let lab = await DB.get("labels", m.id);
   if (!lab || lab.length !== w * h) {
     lab = m.labels ? await pngChannel(m.labels, w, h, 0) : new Uint8Array(w * h);
@@ -337,13 +412,18 @@ async function show(idx) {
   if (!S.pack || idx < 0 || idx >= S.pack.images.length) return;
   if (S.i !== idx && S.dirty.size) flush();
   busy(true, "Loading image …");
+  $("missing").classList.remove("open");
   try {
-    S.i = idx; S.img = await record(idx);
+    S.i = idx; S.img = null; S.img = await record(idx);
     const r = S.img;
     disp.width = over.width = modelC.width = r.w; disp.height = over.height = modelC.height = r.h;
     renderGray(); renderOverlayAll(); renderModel();
     fit(); updateUI(); DB.put("kv", "pos", idx);
-  } catch (err) { alert("Could not show the image: " + err.message); }
+  } catch (err) {
+    if (err instanceof MissingFile) {                  // after a restart: the strokes are here, the file is not
+      $("missing-name").textContent = err.message; $("missing").classList.add("open"); updateUI(); draw();
+    } else alert("Could not show the image: " + err.message);
+  }
   busy(false);
 }
 
@@ -581,8 +661,9 @@ function updateUI() {
   $("counter").textContent = has ? `${S.i + 1} / ${S.pack.images.length}` : "–";
   $("b-prev").disabled = !has || S.i <= 0; $("b-next").disabled = !has || S.i >= S.pack.images.length - 1;
   ["b-list", "b-view", "b-send", "b-undo", "b-redo", "b-fit", "b-hide"].forEach((id) => $(id).disabled = !has);
-  if (r) { $("b-undo").disabled = !r.undo.length; $("b-redo").disabled = !r.redo.length;
-    const [f, b] = S.counts[r.id] || [0, 0];
+  $("b-undo").disabled = !r || !r.undo.length; $("b-redo").disabled = !r || !r.redo.length;
+  if (m) {
+    const [f, b] = S.counts[m.id] || [0, 0];
     $("st-counts").innerHTML = `<span class="sw" style="background:var(--fiber)"></span>${fmt(f)} fiber px &nbsp; <span class="sw" style="background:var(--back)"></span>${fmt(b)} background px`; }
   const tool = ["Eraser", "Fiber", "Background"][S.tool];
   $("st-hint").textContent = has ? `${tool} · ${S.penSeen || !S.finger ? "Pencil draws, fingers move" : "one finger draws, two move"}` : "";
@@ -598,10 +679,17 @@ function buildList() {
     const [f, b] = S.counts[m.id] || [0, 0]; if (f + b) painted++;
     const it = document.createElement("button"); it.className = "item" + (k === S.i ? " cur" : "");
     const th = document.createElement("canvas"); th.width = th.height = 64;
-    loadImage(m.image).then((im) => { const x = th.getContext("2d"), s = Math.max(64 / m.w, 64 / m.h);
-      x.drawImage(im, (64 - m.w * s) / 2, (64 - m.h * s) / 2, m.w * s, m.h * s); });
+    const x = th.getContext("2d"), sc = Math.max(64 / m.w, 64 / m.h);
+    if (m.image) loadImage(m.image).then((im) => x.drawImage(im, (64 - m.w * sc) / 2, (64 - m.h * sc) / 2, m.w * sc, m.h * sc));
+    else if (S.thumbs.has(m.id)) { const t = S.thumbs.get(m.id), c = document.createElement("canvas"); c.width = t.w; c.height = t.h;
+      const cx = c.getContext("2d"), id = cx.createImageData(t.w, t.h);
+      for (let i = 0, j = 0; i < t.g.length; i++, j += 4) { id.data[j] = id.data[j + 1] = id.data[j + 2] = t.g[i]; id.data[j + 3] = 255; }
+      cx.putImageData(id, 0, 0); const k = Math.max(64 / t.w, 64 / t.h); x.drawImage(c, (64 - t.w * k) / 2, (64 - t.h * k) / 2, t.w * k, t.h * k); }
+    else { x.fillStyle = "#20262c"; x.fillRect(0, 0, 64, 64); x.fillStyle = "#9aa5af"; x.font = "600 15px -apple-system, sans-serif";
+      x.textAlign = "center"; x.fillText("z " + m.key.z, 32, 38); }
     const t = document.createElement("div"); t.className = "t";
-    t.innerHTML = `<b>${esc(m.name)}</b><span>${f + b ? `${fmt(f)} fiber · ${fmt(b)} background` : "not painted yet"}</span>`;
+    const parts = String(m.name).split(" · "), file = parts.shift(), plane = parts.join(" · ") || "image";   // plane first
+    t.innerHTML = `<b>${esc(plane)}</b><span class="fn" title="${esc(file)}">${esc(file.length > 32 ? file.slice(0, 11) + "…" + file.slice(-20) : file)}</span><span>${f + b ? `${fmt(f)} fiber · ${fmt(b)} background` : "not painted yet"}</span>`;
     const bd = document.createElement("span"); bd.className = "badge" + (f >= 50 && b >= 50 ? " ok" : "");
     bd.textContent = f >= 50 && b >= 50 ? "✓" : f + b ? "some" : "–";
     it.append(th, t, bd); it.onclick = () => { closePanels(); show(k); }; L.append(it);
@@ -630,7 +718,9 @@ $("b-send").onclick = async () => {
       if (!lab && m.labels) lab = (await record(k)).lab;
       if (!lab) continue;
       const [f, b] = counts(lab); if (!(f + b) && !m.labels) continue;      // keep cleared images so they clear on the computer
-      out.push({ id: m.id, name: m.name, key: m.key, px: m.px, w: m.w, h: m.h, labels: await labelsPNG({ w: m.w, h: m.h, lab }) });
+      const e = { id: m.id, name: m.name, key: m.key, px: m.px, w: m.w, h: m.h, labels: await labelsPNG({ w: m.w, h: m.h, lab }) };
+      if (m.src) { e.source = "nd2"; e.check = m.check || null; }
+      out.push(e);
     }
     if (!out.length) { busy(false); alert("Nothing painted yet."); return; }
     const doc = { kind: "collagen-analyzer-fiber-strokes", version: 1, created: new Date().toISOString().slice(0, 16).replace("T", " "),
@@ -675,7 +765,9 @@ document.addEventListener("keyup", (e) => { if (e.key === " ") peekOff(); });
   updateUI();
   try {
     const text = await DB.get("kv", "pack");
-    if (text) { const pos = (await DB.get("kv", "pos")) || 0; await usePack(JSON.parse(text), pos); toast("Your images and strokes are back"); }
+    if (text) { const pos = (await DB.get("kv", "pos")) || 0; await usePack(JSON.parse(text), pos);
+      toast($("missing").classList.contains("open") ? "Your strokes are kept — open the .nd2 files again to see the images"
+                                                    : "Your images and strokes are back", 4000); }
     else $("welcome").classList.add("open");
   } catch (err) { $("welcome").classList.add("open"); }
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
