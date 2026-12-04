@@ -60,15 +60,26 @@ def image_metrics(img, flat, valid):
 
 # --------------------------------------------------------------------------------------------- per tile
 TILE_COLS = ["tile_row", "tile_col", "x_um", "y_um", "tile_valid_pct", "area_frac_pct", "length_density_um_per_um2",
-             "pore_lt_mean_um", "fiber_lt_mean_um", "order_S", "mean_angle_deg", "coherency", "mean_reflectance",
+             "pore_lt_mean_um", "fiber_lt_mean_um", "fiber_len_mean_um", "order_S", "mean_angle_deg", "coherency", "mean_reflectance",
              "reflectance_cv", "sharpness", "tile_flag"]
 
 
-def tile_table(img, valid, fib, mask, sk, lt, lt_f, theta_map, coh_map, lap, t, px, length_fn):
+def tile_table(img, valid, fib, mask, sk, lt, lt_f, theta_map, coh_map, lap, t, px, length_fn, segs=None):
     """Metrics of every t x t tile that is at least 80 % inside the analysed area.
+    segs = (anchor rows, anchor cols, lengths µm, edge weights) of the fiber segments used for the
+    image's mean segment length; a tile's mean segment length is the weighted mean of the segments
+    anchored in it (whole segments, even where they run on into the next tile; NaN if none).
     Returns (list of row dicts, % of those tiles flagged dark or blurred)."""
     rows = []
     H, W = img.shape
+    seg_by_tile = {}
+    if segs is not None and len(segs[0]):
+        sr, sc, sL, sw = (np.asarray(a) for a in segs)
+        key = (sr // t) * (W // t + 1) + sc // t
+        order = np.argsort(key, kind="stable")
+        uk, start = np.unique(key[order], return_index=True)
+        for k, idx in zip(uk, np.split(order, start[1:])):
+            seg_by_tile[int(k)] = (sL[idx], sw[idx])
     for i in range(0, H - t + 1, t):
         for j in range(0, W - t + 1, t):
             sl = (slice(i, i + t), slice(j, j + t))
@@ -87,6 +98,8 @@ def tile_table(img, valid, fib, mask, sk, lt, lt_f, theta_map, coh_map, lap, t, 
             lp = lt[sl][v & ~mask[sl]]
             lf = lt_f[sl][f]
             mref = float(im.mean())
+            sL_t = seg_by_tile.get((i // t) * (W // t + 1) + j // t)
+            seg_len = float(np.sum(sL_t[1] * sL_t[0]) / np.sum(sL_t[1])) if sL_t is not None else np.nan
             rows.append(dict(
                 tile_row=i // t, tile_col=j // t, x_um=round((j + t / 2) * px, 3), y_um=round((i + t / 2) * px, 3),
                 tile_valid_pct=round(100 * nv / v.size, 1),
@@ -94,6 +107,7 @@ def tile_table(img, valid, fib, mask, sk, lt, lt_f, theta_map, coh_map, lap, t, 
                 length_density_um_per_um2=length_fn(sk[sl] & v) * px / (nv * px * px),
                 pore_lt_mean_um=float(np.nanmean(lp)) * px if np.isfinite(lp).any() else np.nan,
                 fiber_lt_mean_um=float(np.nanmean(lf)) * px if np.isfinite(lf).any() else np.nan,
+                fiber_len_mean_um=seg_len,
                 order_S=S, mean_angle_deg=ang, coherency=coh, mean_reflectance=mref,
                 reflectance_cv=float(im.std() / mref) if mref > 0 else np.nan,
                 sharpness=float(lap[sl][v].var())))

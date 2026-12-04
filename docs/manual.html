@@ -464,8 +464,9 @@ numbers it relies on most; red entries in the last column are files where it dis
 Only open model files you made yourself.</p>
 <h3>Per-tile table</h3>
 <p><code>mmddyy_tiles.csv</code> has one row per tile: file, image (t, z), conditions, tile position (<code>x_um</code>, <code>y_um</code>),
-fiber area fraction, length density, pore and fiber size, order parameter S, mean angle, coherency, reflectance, sharpness and
-a <code>tile_flag</code> (dark / blurred). It is the input for finding local remodeling patterns (clustering) and can be opened in
+fiber area fraction, length density, pore and fiber size, mean fiber segment length, order parameter S, mean angle, coherency,
+reflectance, sharpness and a <code>tile_flag</code> (dark / blurred). A tile's segment length (<code>fiber_len_mean_um</code>) is
+the mean of the segments whose anchor pixel lies in the tile, measured whole; it is empty for a tile without one. It is the input for finding local remodeling patterns (clustering) and can be opened in
 Excel, Prism or Python. Tiles less than 80 % inside the analysed area (image edge, hotspot) are left out. Switch it off on
 the Outputs step.</p>
 
@@ -506,7 +507,8 @@ which file is before or after AMF), then shows how the share of each type change
 <p><b>1. Tiles.</b> The tile tables (<code>mmddyy_tiles.csv</code>) of each run are added automatically; older ones can be loaded.
 Dark or blurred tiles and files marked <i>check</i> are left out by default.</p>
 <p><b>2. What describes a tile.</b> Default: fiber density, fiber length density, pore size, fiber thickness, alignment S and
-coherency. Reflectance depends on laser power and gain — include it only when those were identical. Size-like numbers are
+coherency. Fiber segment length (mean) can be added; tiles without a segment are then left out, and tile tables from
+earlier versions do not have it. Reflectance depends on laser power and gain — include it only when those were identical. Size-like numbers are
 log-transformed, and all numbers are standardised so that each counts equally.</p>
 <p><b>3. Group the tiles.</b> A Gaussian mixture (or k-means) finds <i>k</i> types; <b>Suggest k</b> compares k = 2–8 by BIC
 (lower = better). Prefer a small k you can interpret when the BIC curve is flat.</p>

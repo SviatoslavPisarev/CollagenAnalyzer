@@ -49,3 +49,28 @@ def test_expected_S_formula():
     rng = np.random.default_rng(0)
     th = synth.sample_angles(rng, 200000, 2.0, 10.0)
     assert abs(abs(np.exp(2j * th).mean()) - synth.expected_S(2.0)) < 0.01
+
+
+def _tiles(img, px=0.1):
+    P = core.build_parser().parse_args(["."])
+    P.ridge_sigmas_um = [float(v) for v in P.ridge_sigmas_um.split(",")]
+    G = core.geometry(px, P)
+    valid = core.analysis_mask(img.shape, None, edge=G["edge"])
+    thr = core.otsu_threshold(core.ridge(core.flatten(img, G["sigma_bg"]), G["ridge_sigmas"])[valid])
+    m, aux = core.analyse_slice(img, valid, thr, G)
+    return m, aux["tiles"]
+
+
+def test_tile_segment_length():
+    """Per-tile mean segment length: present, positive, and tracks the image mean and true fiber length."""
+    means = []
+    for length in (4.0, 16.0):
+        img, _ = synth.network(n_fibers=int(1600 / length), length_um=length, seed=4, shape=(512, 512))
+        m, tiles = _tiles(img)
+        L = np.array([t["fiber_len_mean_um"] for t in tiles], float)
+        assert np.isfinite(L).mean() > 0.6
+        assert (L[np.isfinite(L)] > 0).all()
+        means.append((np.nanmedian(L), m["fiber_len_mean_um"]))
+    assert means[0][0] < means[1][0]
+    for tile_med, img_mean in means:
+        assert 0.4 < tile_med / img_mean < 2.5
