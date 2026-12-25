@@ -130,7 +130,10 @@ class ResultsStore:
         # unique id per file: the name, plus the results folder if the same name comes from two places
         srcs = df.groupby("file")["_src"].nunique()
         df = df.copy()
-        df["uid"] = [f if srcs[f] == 1 else f"{f}  [{os.path.basename(s)}]" for f, s in zip(df["file"], df["_src"])]
+        tag = {s: os.path.basename(s) for s in df["_src"].unique()}
+        if len(set(tag.values())) < len(tag):        # A/110226_results and B/110226_results
+            tag = {s: s for s in tag}
+        df["uid"] = [f if srcs[f] == 1 else f"{f}  [{tag[s]}]" for f, s in zip(df["file"], df["_src"])]
         df = GS.upgrade_labels(df)              # older results: _sham_ / _noNC_ files
         first = GS.assign_arms(df.groupby("uid", sort=False).first().reset_index())
         df["arm"] = df["uid"].map(dict(zip(first["uid"], first["arm"])))
@@ -278,6 +281,11 @@ class PlotsPage(Page):
                                  "(drying, handling, re-imaging). With this on, each bar is the AMF change minus the "
                                  "mean sham change of the same date (all dates if that day has no sham).")
         f.addRow("", self.sub_sham)
+        self.excl_qc = QCheckBox("Leave out files the quality check marked ‘check’")
+        self.excl_qc.setToolTip("On: the same files as in the spreadsheet's changes and statistics sheets and in the "
+                                "Experiment planner. The note under the graph says how many files were left out.")
+        self.excl_qc.setChecked(True)
+        f.addRow("", self.excl_qc)
         self.form3 = f
         cl.addWidget(g)
 
@@ -398,7 +406,7 @@ class PlotsPage(Page):
             w.valueChanged.connect(self._schedule)
         for w in (self.fig_w, self.fig_h):
             w.valueChanged.connect(self._fit_canvas)
-        for w in (self.logx, self.share_y, self.auto_size, self.sub_sham):
+        for w in (self.logx, self.share_y, self.auto_size, self.sub_sham, self.excl_qc):
             w.toggled.connect(self._schedule)
         for w in (self.title, self.xlabel, self.ylabel):
             w.textChanged.connect(self._schedule)
@@ -411,6 +419,7 @@ class PlotsPage(Page):
         self._controls_changed()
         ease.remember("plots", dict(ptype=self.ptype, metric=self.metric_cb, dist=self.dist, err=self.err,
                                     smooth=self.smooth, logx=self.logx, sub_sham=self.sub_sham,
+                                    excl_qc=self.excl_qc,
                                     layout=self.layout_, group_by=self.group_by, ncols=self.ncols,
                                     share_y=self.share_y, color_by=self.color_by, label_by=self.label_by,
                                     size=self.size_preset, dpi=self.dpi))
@@ -611,10 +620,11 @@ class PlotsPage(Page):
         f.setRowVisible(self.ptype, False)
         vis = dict(metric=t != "dist", dist=t == "dist", xaxis=t in ("series", "param"), style=True,
                    err=t in ("perfile", "param", "series"), smooth=t == "series",
-                   logx=t == "param", sub_sham=t == "change")
+                   logx=t == "param", sub_sham=t == "change", excl_qc=t in ("change", "stats"))
         for w, on in [(self.metric_cb, vis["metric"]), (self.dist, vis["dist"]), (self.xaxis, vis["xaxis"]),
                       (self.style_, vis["style"]), (self.err, vis["err"]), (self.smooth, vis["smooth"]),
-                      (self.logx, vis["logx"]), (self.sub_sham, vis["sub_sham"])]:
+                      (self.logx, vis["logx"]), (self.sub_sham, vis["sub_sham"]),
+                      (self.excl_qc, vis["excl_qc"])]:
             f.setRowVisible(w, on)
         if t != self._last_ptype:              # a new kind of graph: earlier label moves no longer fit
             self.drag.reset()
@@ -1104,7 +1114,8 @@ class PlotsPage(Page):
         """Per-file table of the ticked files (mean of col over each file's images) for gelstats."""
         per = self.store.per[self.store.per["uid"].isin(files)]
         g = per.groupby("uid", sort=False)
-        keep = [c for c in ("date", "sample", "_src", "condition", "arm", "nc_conc_nM", "qc_status", "amf_freq_hz",
+        keep = [c for c in ("date", "sample", "_src", "condition", "arm", "nc_conc_nM", "qc_status", "registration_status",
+                            "imaging_settings_differ", "amf_freq_hz",
                             "amf_time_s", "amf_b_peak_mT", "nc_mixing", "collagen_mg_ml") if c in per]
         pf = g[keep].first().reset_index()
         pf["value"] = g[col].mean().to_numpy()
@@ -1113,16 +1124,19 @@ class PlotsPage(Page):
 
     def _changes(self, files, change="pct"):
         col, _ = self._metric()
-        exp, notes = GS.pair_changes(self._per_file(files, col), col, change=change, exclude_qc=False,
-                                     value_col="value")
+        exp, notes = GS.pair_changes(self._per_file(files, col), col, change=change,
+                                     exclude_qc=self.excl_qc.isChecked(), value_col="value")
         if exp.empty:
+            if any("quality check" in n for n in notes):
+                raise ValueError("Nothing left to compare: " + "; ".join(notes) + ". Untick ‘Leave out files the "
+                                 "quality check marked ‘check’’ to include them.")
             raise ValueError("No sample has both a Before file and an After file (AMF or sham) among the ticked files.")
         return GS.control_correct(exp), notes
 
     def plot_change(self, files):
         col, mlabel = self._metric()
         info = self.store.info
-        exp, _ = self._changes(files, "pct")
+        exp, notes = self._changes(files, "pct")
         corr = self.sub_sham.isChecked()
         if corr:
             ctrl = exp["arm"].isin(GS.CONTROL_ARMS)
@@ -1170,7 +1184,10 @@ class PlotsPage(Page):
         self.note.setText("Change = (after − before) / before × 100, using the mean over the analysed images of each "
                           "file. With several before files in a sample their mean is used."
                           + (" The mean % change of the sham gels of the same date (all dates if none) is subtracted."
-                             if corr else " Grey bars: sham gels (no field)."))
+                             if corr else " Grey bars: sham gels (no field).")
+                          + (" A % change of S or coherency is unstable when the start value is small; ‘Change by "
+                             "group with statistics’ can show the absolute change." if col in GS.ABS_METRICS else "")
+                          + (" Note: " + "; ".join(notes) + "." if notes else ""))
 
     def plot_stats(self, files):
         col, mlabel = self._metric()
@@ -1215,7 +1232,8 @@ class PlotsPage(Page):
                                capthick=S["err_lw"])
                 if S["points"]:
                     self._points(a, x, v, c, S, rng)
-                a.annotate(f"n = {int(st['n_gels'])}\n{GS.fmt_p(st['p_ttest_vs0'])}", (x, 1.0),
+                a.annotate(f"n = {int(st['n_gels'])}\n{GS.fmt_p(st['p_ttest_vs0'])}"
+                           + ("\n(few gels)" if 2 <= st["n_gels"] < GS.MIN_GELS else ""), (x, 1.0),
                            xycoords=("data", "axes fraction"), ha="center", va="top", fontsize=S["size_annot"],
                            color="#333")
                 gl = gels[gels["arm"] == arm]

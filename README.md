@@ -111,6 +111,10 @@ Plots**, *Change by group with statistics* shows one dot per gel with these numb
 the sham change. The **Experiment Planner** subtracts the sham change by default, so it models the AMF effect and not the
 drift from drying or re-imaging. See section 18 of the manual.
 
+The sheets also say how far each number can be trusted: `registration_status` and `imaging_settings_differ` for every pair,
+separate statistics for the pairs that show the same place in the gel (`pairs` column), and a `caution` for groups of fewer
+than 4 gels. Alignment S and coherency are given as absolute changes too.
+
 ### Registration and local change maps (new)
 
 The After image of each sample is aligned onto its Before image (masked phase correlation on the projections; the
@@ -148,6 +152,7 @@ The app reads the experimental conditions from the file names, for example:
 | `mmddyy_##_` (start, required) | date and sample number; files with the same start are compared before vs after |
 | `AMF` | marks the After-AMF file |
 | `sham` | marks the second image of a sham control gel (no field) |
+| `noAMF`, `before_AMF`, `preAMF` | not an After file: read as Before AMF |
 | `500Hz`, `3min`, `10Vpp`, `8.5V` | AMF frequency, time, Vp-p set on the instrument, measured voltage |
 | `2App`, `500turns` | AMF current Ap-p set on the power supply (not the measured current), coil turns (e.g. 200 or 500) |
 | `40mTpk` / `28mTrms` | measured magnetic field, peak or rms (also `mTpp`); converted to a peak value in `amf_b_peak_mT` |
@@ -158,7 +163,8 @@ The app reads the experimental conditions from the file names, for example:
 | `other-…` | free note (use hyphens inside it) |
 | last part | file number shown in legends |
 
-The manual (section 3) lists every accepted form.
+Decimals can be written with a point or a `p` (`1.5min`, `1p5kHz`). A value that can be read in two ways (`2-5min`) is left
+empty and reported in the Files step and the log. The manual (section 3) lists every accepted form.
 
 ## Run from the source code (optional, needs Python 3.9+)
 

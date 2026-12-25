@@ -75,10 +75,11 @@ def parse_file_name(path, after_pattern="AMF"):
     date, sample = (m.group(1), f"{m.group(1)}_{m.group(2)}") if m else ("other", name)
     sham = core.parse_sham(name)
     try:
-        after = not sham and bool(re.search(after_pattern, core.name_core(name), re.I))
+        after = not sham and core.is_after_amf(name, after_pattern)
+        problems = core.name_problems(name, after_pattern)
     except re.error:
-        after = False
-    d = dict(name=name, date=date, sample=sample, named=bool(m),
+        after, problems = False, []
+    d = dict(name=name, date=date, sample=sample, named=bool(m), problems=problems,
              condition="After sham" if sham else "After AMF" if after else "Before AMF")
     hz, sec = core.parse_amf(name) if after else (None, None)
     vpp, vm = core.parse_amf_voltage(name) if after else (None, None)

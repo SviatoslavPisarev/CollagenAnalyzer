@@ -94,6 +94,21 @@ def describe_variables(exp):
     return out
 
 
+def auto_step(key, lo, hi, log=False):
+    """Rounding step for the range lo..hi: the usual step of the setting, or a finer one (1, 2 or 5 x 10^n)
+    when that is too coarse for the range (e.g. 0.5 mT steps between 0.3 and 1 mT)."""
+    step = VAR[key][6]
+    if isinstance(step, str) or key == "premixed" or not hi > lo:
+        return step
+    limit = (hi - lo) / 8
+    if log and lo > 0:
+        limit = min(limit, lo / 4)
+    if step <= limit:
+        return step
+    e = 10.0 ** math.floor(math.log10(limit))
+    return float(f"{max(f for f in (1, 2, 5) if f * e <= limit * (1 + 1e-9)) * e:.6g}")
+
+
 class Space:
     """The chosen inputs: key, lo, hi, log, step (shown units)."""
 
@@ -154,6 +169,7 @@ class Model:
         d = self.U.shape[1]
         kern = ConstantKernel(1.0, (1e-3, 1e3)) * Matern(length_scale=np.full(d, 0.5), length_scale_bounds=(0.05, 20),
                                                          nu=2.5) + WhiteKernel(0.1, (1e-3, 10))
+        self.kernel0 = kern
         self.gp = GaussianProcessRegressor(kern, normalize_y=True, n_restarts_optimizer=8, random_state=seed)
         import warnings
         with warnings.catch_warnings():
@@ -183,14 +199,21 @@ class Model:
         return float(math.sqrt(self.gp.kernel_.k2.noise_level) * self.gp._y_train_std)
 
     def loo(self):
-        """Leave-one-out predictions (kernel fixed): (mean, sd)."""
+        """Leave-one-out predictions: (mean, sd). The kernel (length scales, noise) is fitted again without
+        the held-out experiment, so nothing about it leaks into its own prediction."""
+        import warnings
+        from sklearn.gaussian_process import GaussianProcessRegressor
         n = len(self.y)
         m, s = np.full(n, np.nan), np.full(n, np.nan)
         for i in range(n):
             keep = np.arange(n) != i
             if keep.sum() < 2:
                 continue
-            g = self._fixed(self.U[keep], self.y[keep])
+            g = GaussianProcessRegressor(self.kernel0, normalize_y=True, n_restarts_optimizer=2,
+                                         random_state=self.seed)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                g.fit(self.U[keep], self.y[keep])
             a, b = g.predict(self.U[i:i + 1], return_std=True)
             m[i], s[i] = a[0], b[0]
         return m, s
@@ -279,7 +302,7 @@ def file_name_template(row, fixed):
     if np.isfinite(v.get("amf_coil_turns", np.nan)):
         parts.append(f"{int(round(v['amf_coil_turns']))}turns")
     if np.isfinite(v.get("amf_b_peak_mT", np.nan)):
-        parts.append(f"{_g(round(v['amf_b_peak_mT'], 1))}mTpk")
+        parts.append(f"{_g(round(v['amf_b_peak_mT'], 3))}mTpk")
     parts.append("####")
     return "_".join(parts)
 

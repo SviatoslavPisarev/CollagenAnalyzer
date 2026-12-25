@@ -520,11 +520,24 @@ SETTING_KEYS = ("laser_power", "laser_wavelength", "pmt_hv", "pmt_offset", "pinh
                 "size_x_px", "size_y_px", "excitation", "emission", "head_type")
 
 
-def check_settings(names, data, what):
-    """Warn if imaging settings differ between files that are compared."""
+def settings_diff(names, data):
+    """Imaging settings (metadata keys) that differ between the files."""
     keys = sorted({k for n in names for k in data[n]["meta"]
                    if k.startswith("meta_") and any(s in k for s in SETTING_KEYS)})
-    diff = [k for k in keys if len({str(data[n]["meta"].get(k)) for n in names}) > 1]
+    return [k for k in keys if len({str(data[n]["meta"].get(k)) for n in names}) > 1]
+
+
+def pair_settings_text(before, after, data):
+    """Imaging settings that differ between an After file and its sample's Before files ('' if none)."""
+    out = [k[5:] for k in settings_diff([*before, after], data)]
+    if any(abs(data[n]["px"] - data[after]["px"]) > 1e-6 * data[after]["px"] for n in before):
+        out = ["pixel_size", *[k for k in out if k not in ("pixel_x_um", "pixel_y_um")]]
+    return ", ".join(out)
+
+
+def check_settings(names, data, what):
+    """Warn if imaging settings differ between files that are compared."""
+    diff = settings_diff(names, data)
     if diff:
         log(f"  WARNING: imaging settings differ {what}: " +
               "; ".join(f"{k[5:]}=" + "/".join(str(data[n]['meta'].get(k)) for n in names) for k in diff))
@@ -552,31 +565,80 @@ def parse_name(name, after_pattern):
     if parse_sham(name):
         cond = "After sham"
     else:
-        cond = "After AMF" if re.search(after_pattern, name_core(name), re.I) else "Before AMF"
+        cond = "After AMF" if is_after_amf(name, after_pattern) else "Before AMF"
     return date, sample, cond
+
+
+# "noAMF", "before_AMF", "pre-AMF", "without_AMF": the file was imaged without / before the field
+NOT_AMF_RE = re.compile(r"(?<![a-z])(no|non|without|before|pre)[_\- ]?AMF", re.I)
+
+
+def is_after_amf(name, after_pattern="AMF"):
+    """True if the name marks an After-AMF file. A negated tag (noAMF, before_AMF, preAMF ...) does not count."""
+    return bool(re.search(after_pattern, NOT_AMF_RE.sub("_", name_core(name)), re.I))
 
 
 def parse_amf(name):
     """AMF frequency (Hz) and exposure time (s) from a file name, e.g. '..._AMF_500Hz_3min_...'.
-    Accepted: 500Hz, 1.5kHz | 3min, 1.5min, 3min30s, 3m30s, 3-30min, 3_30min, 90s, 90sec.
-    The NC incubation tag (inc45min) and the _other-..._ note are ignored.
+    Accepted: 500Hz, 1.5kHz, 1p5kHz | 3min, 1.5min, 1p5min, 3min30s, 3m30s, 3-30min, 3_30min, 90s, 90sec.
+    The NC incubation tag (inc45min, 45min_incubation) and the _other-..._ note are ignored.
+    A value that can be read in two ways (2-5min, 1-5kHz) is not guessed: it is left empty and
+    reported by name_problems().
     Returns (freq_hz or None, time_s or None)."""
-    name = INC_RE.sub("_", name_core(name))
-    freq = None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*([kM]?)Hz", name, re.I)
+    core = find_incubation(name_core(name))[2]
+    return _amf_freq(core)[0], _amf_time(core)[0]
+
+
+def _amf_freq(core):
+    """(frequency in Hz or None, ambiguous text or None)."""
+    m = re.search(r"(\d+-)?(\d+(?:[.p]\d+)?)\s*([km]?)(hz)", core, re.I)
+    if not m:
+        return None, None
+    if m.group(1):
+        return None, m.group(0)
+    unit = 1e-3 if m.group(3) == "m" and m.group(4)[0] == "H" else {"": 1, "k": 1e3, "m": 1e6}[m.group(3).lower()]
+    return float(f"{_num(m.group(2)) * unit:.10g}"), None
+
+
+def _amf_time(core):
+    """(time in s or None, ambiguous text or None)."""
+    m = re.search(r"(\d+)\s*min\s*(\d+)\s*s(?:ec)?(?![a-z])", core, re.I) or \
+        re.search(r"(\d+)m(\d+)s(?![a-z])", core, re.I)                                     # 3min30s, 3m30s
     if m:
-        freq = float(m.group(1)) * {"": 1, "k": 1e3, "m": 1e6}[m.group(2).lower()]
-    t = None
-    for pat, fn in [
-            (r"(\d+)\s*min\s*(\d+)\s*s(?:ec)?(?![a-z])", lambda a, b: 60 * int(a) + int(b)),  # 3min30s
-            (r"(\d+)m(\d+)s(?![a-z])", lambda a, b: 60 * int(a) + int(b)),                     # 3m30s
-            (r"(\d+)[-_:](\d{2})\s*min", lambda a, b: 60 * int(a) + int(b)),                    # 3-30min
-            (r"(\d+(?:\.\d+)?)\s*min", lambda a: round(60 * float(a))),                         # 3min, 1.5min
-            (r"(?<![a-z\d])(\d+)\s*s(?:ec)?(?=$|[_\-\s.])", lambda a: int(a))]:                 # 90s
-        m = re.search(pat, name, re.I)
-        if m:
-            t = fn(*m.groups()); break
-    return freq, t
+        return 60 * int(m.group(1)) + int(m.group(2)), None
+    m = re.search(r"(?<![\d.])(\d{1,2})[-_:]([0-5]\d)\s*min", core, re.I)                  # 3-30min
+    if m:
+        return 60 * int(m.group(1)) + int(m.group(2)), None
+    m = re.search(r"(\d-)?(\d+(?:[.p]\d+)?)\s*min", core, re.I)                            # 3min, 1.5min, 1p5min
+    if m:
+        return (None, m.group(0)) if m.group(1) else (round(60 * _num(m.group(2))), None)
+    m = re.search(r"(?<![a-z\d.])(\d+(?:[.p]\d+)?)\s*s(?:ec)?(?=$|[_\-\s.])", core, re.I)  # 90s
+    return (round(_num(m.group(1))), None) if m else (None, None)
+
+
+def name_problems(name, after_pattern="AMF"):
+    """Parts of a file name that cannot be read safely, as a list of messages ([] if all is clear)."""
+    core, out = name_core(name), []
+    neg = NOT_AMF_RE.search(core)
+    after = not parse_sham(name) and is_after_amf(name, after_pattern)
+    inc_free = find_incubation(core)[2]
+    (hz, bad_f), (_, bad_t) = _amf_freq(inc_free), _amf_time(inc_free)
+    if after and bad_f:
+        out.append(f"AMF frequency '{bad_f}' is ambiguous and was left empty; write e.g. 1.5kHz or 1p5kHz")
+    if after and bad_t:
+        out.append(f"AMF time '{bad_t}' is ambiguous and was left empty; write 2.5min, 2p5min or 2min30s")
+    if neg and not after and not parse_sham(name):
+        if hz is not None:
+            out.append(f"'{neg.group(0)}' marks this as a Before file although AMF settings are given; "
+                       "set the condition by hand if it was imaged after the field")
+        elif neg.group(1).lower() in ("no", "non", "without"):
+            out.append(f"'{neg.group(0)}' is read as Before AMF; if this is the second image of an untreated gel, "
+                       "mark it with _sham_")
+    m = re.search(r"(?:(?<=[_\-])|^)\d+(?:[.p]\d+)?\s*[muµ]?t(?:pk|peak|rms|pp)?(?=$|[_.\-])", core)
+    if after and m and not B_RE.search(core):
+        out.append(f"'{m.group(0)}' looks like a magnetic field but was not read; write it with a capital T, "
+                   "e.g. 0.7mTpk")
+    return out
 
 
 def fmt_freq(hz):
@@ -680,6 +742,7 @@ OTHER_RE = re.compile(r"(?:(?<=_)|^)other(?:[-=:]([^_]+)|_([^_]+))", re.I)
 _TIME_UNITS = r"(?:h|hr|hrs|hour|hours|min|mins|m|s|sec|secs)"
 _DURATION = rf"(?:\d+(?:[.p]\d+)?\s*{_TIME_UNITS})+"
 INC_RE = re.compile(rf"(?:(?<=[_\-])|^)(?:incubated|incubation|incub|inc)(?:[_\-]?({_DURATION}))?(?=$|[_\-.])", re.I)
+INC_PRE_RE = re.compile(rf"(?:(?<=_)|^)({_DURATION})[_\-]?(?:incubated|incubation|incub|inc)(?=$|[_\-.])", re.I)
 PREMIX_RE = re.compile(r"(?:(?<=[_\-])|^)pre[_\-]?mix(?:ed)?(?=$|[_\-.])", re.I)
 NC_RE = re.compile(r"(?:(?<=[_\-])|^)NCs?[_\-]?(\d+(?:[.p]\d+)?(?:e[-+]?\d+)?)\s*([fpnuµm]?)M(?=$|[_\-.])", re.I)
 _MOLAR = {"": 1e9, "m": 1e6, "u": 1e3, "µ": 1e3, "n": 1.0, "p": 1e-3, "f": 1e-6}
@@ -729,15 +792,32 @@ def parse_mixing(name):
                    polymerized gel for that time (min, h, s; 1p5h = 1.5 h)
     Returns (mixing or None, incubation time in s or None)."""
     core = name_core(name)
-    pre, inc = PREMIX_RE.search(core), INC_RE.search(core)
+    pre = PREMIX_RE.search(core)
+    inc, inc_s, _ = find_incubation(core)
     if pre and inc:
         log(f"  WARNING: '{name}' contains both 'premixed' and 'incubated'; recorded as 'premixed + incubated'")
-        return "premixed + incubated", parse_duration(inc.group(1)) if inc.group(1) else None
+        return "premixed + incubated", inc_s
     if pre:
         return "premixed", None
     if inc:
-        return "incubated", parse_duration(inc.group(1)) if inc.group(1) else None
+        return "incubated", inc_s
     return None, None
+
+
+def find_incubation(core):
+    """The incubation tag of a name (without its note). Returns (found, time in s or None, name without the tag).
+    The time may follow the word (inc45min) or come before it (45min_incubation). A time before the word that
+    may be the AMF time instead (AMF_500Hz_3min_incubated) is not taken."""
+    m = INC_RE.search(core)
+    if m and m.group(1):
+        return True, parse_duration(m.group(1)), INC_RE.sub("_", core)
+    p = INC_PRE_RE.search(core)
+    if p:
+        rest = core[:p.start()] + "_" + core[p.end():]
+        amf = re.search("AMF", core, re.I)
+        if amf is None or p.start() < amf.start() or _amf_time(rest)[0] is not None:
+            return True, parse_duration(p.group(1)), rest
+    return bool(m), None, INC_RE.sub("_", core)
 
 
 def fmt_conc(nm):
@@ -840,7 +920,7 @@ def find_hotspot(stack, min_ratio=1.15, sigma=40, central=0.5, max_r_frac=0.25):
     rr = np.hypot(yy - y, xx - x).astype(int)
     prof = ndi.mean(g, rr, np.arange(rr.max() + 1))
     below = np.where(prof < base + 0.5 * (peak - base))[0]
-    r_half = int(below[0]) if len(below) else 100
+    r_half = int(below[0]) if len(below) else int(round(2.5 * sigma))     # 10 µm with the default blur
     return int(x), int(y), int(min(r_half * 1.6, max_r_frac * min(H, W)))
 
 
@@ -2186,14 +2266,17 @@ def _stat_sheets(pf, src_col=None):
         f = pf.copy()
         if src_col and src_col in f:
             f["_src"] = f[src_col].astype(str)
-        ch, st, cp = GS.run_tables(f)
+        notes = []
+        ch, st, cp = GS.run_tables(f, notes=notes)
+        for n in notes:
+            log(f"  note: statistics: {n}")
         return [("changes", ch), ("statistics", st), ("arm comparisons", cp)]
     except Exception as e:                    # statistics are an add-on: never stop the run
         log(f"  note: statistics not computed: {e}")
         return []
 
 
-def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=None, stats=False):
+def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=None, stats=False, pairs=None):
     """Write <base>.xlsx with these sheets:
       per slice  one row per analysed image of every file: all metrics, then every setting
                  (set_... for all files, file_... for that file), then the file metadata
@@ -2204,6 +2287,8 @@ def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=No
       changes, statistics, arm comparisons   (stats=True, when there are After files) each After
                  file vs its Before file(s), control-corrected change, per-arm statistics (gelstats.py)
       registration  (when given) before/after alignment per sample (changemap.py)
+    pairs: {After file: dict(registration_status, imaging_settings_differ)}, added as columns to 'per slice',
+    'per file' and 'changes'.
     Falls back to CSV files if openpyxl is not installed.
     Returns (path written, per-slice frame, per-file frame, settings frame, quality frame, registration frame)."""
     reg = registration if registration is not None else pd.DataFrame()
@@ -2216,6 +2301,9 @@ def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=No
             k, f = p.split(":", 1)
             file_set.setdefault(f, {})[k] = v
     df = per_df.copy()
+    pair_cols = ("registration_status", "imaging_settings_differ") if pairs else ()
+    for k in pair_cols:
+        df[k] = df["file"].map(lambda f, k=k: pairs.get(f, {}).get(k, ""))
     set_cols = {f"set_{k}": v for k, v in glob_set.items()}
     for k, v in set_cols.items():
         df[k] = v
@@ -2235,6 +2323,9 @@ def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=No
     g = per_df.groupby("file", sort=False)
     pf = g[label].first().reset_index(drop=True)
     pf.insert(pf.columns.get_loc("series") + 1, "n_images", g.size().to_numpy())
+    for i, k in enumerate(pair_cols, start=1):
+        pf.insert(pf.columns.get_loc("n_images") + i, k,
+                  pf["file"].map(lambda f, k=k: pairs.get(f, {}).get(k, "")))
     mean, sd = g[metrics].mean().reset_index(drop=True), g[metrics].std().reset_index(drop=True)
     for c in metrics:
         pf[f"{c}_mean"] = mean[c]
@@ -2649,6 +2740,8 @@ def analyse_folder(P, folder, files, out, hs_given):
         name = os.path.splitext(os.path.basename(f))[0]
         PROGRESS.set_item(name)
         date, smp, cond = parse_name(name, P.after_pattern)
+        for msg in name_problems(name, P.after_pattern):
+            log(f"  WARNING: file name {name}: {msg}")
         man = manual(name)
         cond = man.get("condition", cond)
         log(f"reading {name}")
@@ -2922,7 +3015,7 @@ def analyse_folder(P, folder, files, out, hs_given):
     for date in dates:
         dfiles = [n for n, d in data.items() if d["date"] == date]
         samples = {}
-        reg_rows, tc_frames = [], []
+        reg_rows, tc_frames, pairs = [], [], {}
         for smp in sorted(set(data[n]["sample"] for n in dfiles)):
             samples[smp] = order_files([n for n in dfiles if data[n]["sample"] == smp], data)
             check_settings(samples[smp], data, f"within sample {smp}")
@@ -2945,6 +3038,12 @@ def analyse_folder(P, folder, files, out, hs_given):
                     log(f"  note: registration of sample {smp} failed: {e}")
                     rr, tcd = [], pd.DataFrame()
                 reg_rows += rr
+                status = {r["after_file"]: r["status"] for r in rr}
+                before = [n for n in samples[smp] if not GS.is_after(data[n]["condition"])]
+                for n in samples[smp]:
+                    if before and GS.is_after(data[n]["condition"]):
+                        pairs[n] = dict(registration_status=status.get(n, ""),
+                                        imaging_settings_differ=pair_settings_text(before, n, data))
                 if len(tcd):
                     tc_frames.append(tcd)
             PROGRESS.step()
@@ -2961,7 +3060,7 @@ def analyse_folder(P, folder, files, out, hs_given):
             pd.concat(tc_frames, ignore_index=True).to_csv(tpath, index=False)
             log(f"  saved {os.path.relpath(tpath, out)}")
             emit("OUT", "tile_changes", tpath)
-        sheets.append((os.path.join(out, f"{prefix}_summary"), per[per.date == date], g_rows + f_rows, date, qd, reg))
+        sheets.append((os.path.join(out, f"{prefix}_summary"), per[per.date == date], g_rows + f_rows, date, qd, reg, pairs))
         if len(tiles):
             tpath = os.path.join(out, f"{prefix}_tiles.csv")
             tiles[tiles["file"].isin(dfiles)].to_csv(tpath, index=False)
@@ -2972,7 +3071,7 @@ def analyse_folder(P, folder, files, out, hs_given):
             for n in dfiles:
                 sheets.append((os.path.join(data[n]["file_out"], f"{n}_summary"), per[per.file == n],
                                g_rows + file_settings(data[n], threshold_source), None,
-                               quality[quality["file"] == n], None))
+                               quality[quality["file"] == n], None, None))
         PROGRESS.step()
     PROGRESS.finish()
     t_phase["figures and spreadsheets"] = time.time() - t0
@@ -2982,9 +3081,9 @@ def analyse_folder(P, folder, files, out, hs_given):
               + ", ".join(f"{k} {Progress._t(v)}" for k, v in t_phase.items())
               + (f"; {total / n_slices:.1f} s per image" if n_slices else ""))
     summaries = []
-    for path, df_, rows_, date, qd, reg in sheets:
+    for path, df_, rows_, date, qd, reg, pairs in sheets:
         written, *frames = write_spreadsheet(path, df_, rows_ + [("run_duration_s", round(total, 1), timing)], qd,
-                                             registration=reg, stats=date is not None)
+                                             registration=reg, stats=date is not None, pairs=pairs)
         log(f"  saved {os.path.relpath(written, out)}")
         emit("OUT", "workbook" if date is not None else "file_workbook", written)
         if date is not None:

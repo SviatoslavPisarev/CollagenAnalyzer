@@ -55,6 +55,11 @@ KEY_METRICS = [("area_frac_pct", "fiber area fraction (%)"),
                ("tile_cv", "tile CV")]
 
 
+ABS_METRICS = {"order_S", "coherency"}     # 0..1 scores: a % change is unstable when the start value is small
+MIN_GELS = 4                               # below this, p-values are marked as not reliable
+DIFFERENT_FIELD = "different field?"       # registration status (changemap.py)
+
+
 def is_after(condition):
     return str(condition).startswith("After")
 
@@ -154,6 +159,16 @@ def pair_changes(pf, metric, change="pct", exclude_qc=True, value_col=None):
         notes.append(f"{n_qc} file(s) left out because the quality check marked them ‘check’")
     if n_nobefore:
         notes.append(f"{n_nobefore} After file(s) without a Before file of the same sample left out")
+    if rows:
+        def has(col, test):
+            return sum(bool(test(r.get(col))) for r in rows)
+        n_field = has("registration_status", lambda v: v == DIFFERENT_FIELD)
+        if n_field:
+            notes.append(f"{n_field} of {len(rows)} before/after pair(s) could not be matched to the same place in "
+                         "the gel (registration: different field?)")
+        n_set = has("imaging_settings_differ", lambda v: isinstance(v, str) and v)
+        if n_set:
+            notes.append(f"{n_set} of {len(rows)} before/after pair(s) were imaged with different settings")
     return pd.DataFrame(rows), notes
 
 
@@ -298,6 +313,10 @@ def holm(p):
     return out
 
 
+def caution(n):
+    return f"fewer than {MIN_GELS} gels: p-values are not reliable" if n < MIN_GELS else ""
+
+
 def arm_statistics(exp, value="y", by=()):
     """Per-arm summaries and between-arm comparisons, gels as replicates.
     by: extra grouping columns (e.g. ['amf_freq_hz']); comparisons are made within each group, and a
@@ -324,13 +343,13 @@ def arm_statistics(exp, value="y", by=()):
             if arm in CONTROL_ARMS:
                 seen.add(arm)
             srows.append(dict(**({} if arm in CONTROL_ARMS else gl), arm=arm, **summarize(g["value"]),
-                              gels=", ".join(g["sample"].astype(str))))
+                              gels=", ".join(g["sample"].astype(str)), caution=caution(len(g))))
         for a_arm, b_arm, what in COMPARISONS:
             ga, gb = sel(a_arm, grp), sel(b_arm, grp)
             if ga.empty or gb.empty:
                 continue
             crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm,
-                              **compare(ga["value"], gb["value"])))
+                              **compare(ga["value"], gb["value"]), caution=caution(min(len(ga), len(gb)))))
     summ, comp = pd.DataFrame(srows), pd.DataFrame(crows)
     if len(comp):
         for c in ("p_welch", "p_mannwhitney"):
@@ -338,39 +357,65 @@ def arm_statistics(exp, value="y", by=()):
     return summ, comp
 
 
-def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True):
+def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=None):
     """The 'changes', 'statistics' and 'arm comparisons' sheets of a run's workbook.
     changes: one row per After file with before / after / % change / control-corrected change of
-    every key metric. statistics / comparisons: long format, one block per metric."""
-    base_cols = ["file", "date", "sample", "arm", "before_files"]
-    changes, stats_rows, comp_rows = None, [], []
+    every key metric, and also the absolute change for the 0..1 scores (ABS_METRICS). With several
+    results folders a results_folder column tells files of the same name apart.
+    statistics / comparisons: long format, one block per metric. Column 'pairs': 'all pairs', and
+    'same field only' when registration matched some but not all pairs to the same place in the gel.
+    notes: a list that receives remarks (files left out, pairs from different fields ...)."""
+    from changemap import SAME_FIELD
+    base_cols = ["file", "date", "sample", "arm", "registration_status", "imaging_settings_differ", "before_files"]
+    ctrl_cols = ["control_arm", "control_match", "control_n"]
+    pf = pf.reset_index(drop=True).copy()
+    pf["_row"] = np.arange(len(pf))              # identifies an After file, also when two folders share a name
+    several = "_src" in pf and pf["_src"].astype(str).nunique() > 1
+    bases, frames, stats_rows, comp_rows, seen_notes = [], [], [], [], []
     for m, label in metrics:
-        exp, _ = pair_changes(pf, m, change=change, exclude_qc=exclude_qc)
-        if exp.empty:
-            continue
-        exp = control_correct(exp)
-        keep = exp[[c for c in base_cols if c in exp]].copy()
-        unit = "change_pct" if change == "pct" else "change"
-        keep[f"{m}_before"] = exp["before"]
-        keep[f"{m}_after"] = exp["after"]
-        keep[f"{m}_{unit}"] = exp["y"]
-        keep[f"{m}_{unit}_minus_sham"] = exp["y_corrected"]
-        if changes is None:
-            changes = keep
-            changes["control_arm"], changes["control_match"], changes["control_n"] = \
-                exp["control_arm"], exp["control_match"], exp["control_n"]
-        else:
-            changes = changes.merge(keep.drop(columns=[c for c in base_cols if c != "file" and c in keep]),
-                                    on="file", how="outer")
-        s, c = arm_statistics(exp, "y")
-        for df_, out in ((s, stats_rows), (c, comp_rows)):
-            if len(df_):
-                df_ = df_.copy()
-                df_.insert(0, "change", "% of before" if change == "pct" else "after − before")
-                df_.insert(0, "metric", label)
-                out.append(df_)
-    if changes is None:
+        for kind in [change] + (["diff"] if change == "pct" and m in ABS_METRICS else []):
+            exp, nt = pair_changes(pf, m, change=kind, exclude_qc=exclude_qc)
+            seen_notes += [n for n in nt if n not in seen_notes and not n.endswith("not in the data")]
+            if exp.empty:
+                continue
+            exp = control_correct(exp)
+            row = exp.set_index("_row")
+            base = row[[c for c in base_cols if c in row]].copy()
+            if several:
+                base.insert(1, "results_folder", row["_src"])
+            bases.append(base.join(row[ctrl_cols]))
+            unit = "change_pct" if kind == "pct" else "change"
+            keep = pd.DataFrame(index=row.index)
+            if kind == change:
+                keep[f"{m}_before"], keep[f"{m}_after"] = row["before"], row["after"]
+            keep[f"{m}_{unit}"] = row["y"]
+            keep[f"{m}_{unit}_minus_sham"] = row["y_corrected"]
+            frames.append(keep)
+            status = exp["registration_status"].fillna("") if "registration_status" in exp \
+                else pd.Series("", index=exp.index)
+            same = status.isin(SAME_FIELD)
+            subsets = [("all pairs", exp)]
+            if same.any() and not same.all():
+                subsets.append(("same field only", exp[same]))
+            for pairs, sub in subsets:
+                s, c = arm_statistics(sub, "y")
+                if len(s) and status.ne("").any():
+                    other = per_gel(sub[status[sub.index].eq(DIFFERENT_FIELD)], "y")["arm"].value_counts()
+                    s.insert(s.columns.get_loc("n_gels") + 1, "n_gels_different_field",
+                             s["arm"].map(other).fillna(0).astype(int))
+                for df_, out in ((s, stats_rows), (c, comp_rows)):
+                    if len(df_):
+                        df_.insert(0, "pairs", pairs)
+                        df_.insert(0, "change", "% of before" if kind == "pct" else "after − before")
+                        df_.insert(0, "metric", label)
+                        out.append(df_)
+    if notes is not None:
+        notes += seen_notes
+    if not frames:
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+    base = pd.concat(bases)
+    base = base[~base.index.duplicated()].sort_index()
+    changes = pd.concat([base.drop(columns=ctrl_cols), *frames, base[ctrl_cols]], axis=1).reset_index(drop=True)
     st = pd.concat(stats_rows, ignore_index=True) if stats_rows else pd.DataFrame()
     cp = pd.concat(comp_rows, ignore_index=True) if comp_rows else pd.DataFrame()
     return changes, st, cp

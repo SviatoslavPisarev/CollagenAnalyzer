@@ -131,10 +131,10 @@ after the first two; parts that are missing are simply left empty.</p>
 <table>
 <tr><th>Part of the name</th><th>Meaning</th><th>Accepted forms</th></tr>
 <tr><td><code>mmddyy_##_</code> (start, required)</td><td>Date and sample number. Files with the same start are one sample and are compared before vs after.</td><td><code>112026_3_</code></td></tr>
-<tr><td><code>AMF</code></td><td>Marks the <b>After AMF</b> file; files without it are <b>Before AMF</b> (the word can be changed in the Settings step)</td><td><code>_AMF_</code></td></tr>
+<tr><td><code>AMF</code></td><td>Marks the <b>After AMF</b> file; files without it are <b>Before AMF</b> (the word can be changed in the Settings step). <code>noAMF</code>, <code>before_AMF</code>, <code>preAMF</code> and <code>without_AMF</code> are read as Before AMF.</td><td><code>_AMF_</code></td></tr>
 <tr><td><code>sham</code></td><td>Marks the second image of a <b>sham control</b> gel (“After sham”): same handling, transport and waiting time as an AMF gel, but no field. Its change shows the drift from drying and re-imaging (Section 18). Wins over <code>AMF</code> if both appear.</td><td><code>_sham_</code>, <code>_sham3min_</code>, <code>-sham-</code></td></tr>
-<tr><td><code>###Hz</code></td><td>AMF frequency</td><td><code>500Hz</code>, <code>1kHz</code>, <code>1.5kHz</code></td></tr>
-<tr><td>time</td><td>AMF exposure time</td><td><code>3min</code>, <code>1.5min</code>, <code>3min30s</code>, <code>3m30s</code>, <code>90s</code></td></tr>
+<tr><td><code>###Hz</code></td><td>AMF frequency</td><td><code>500Hz</code>, <code>1kHz</code>, <code>1.5kHz</code>, <code>1p5kHz</code></td></tr>
+<tr><td>time</td><td>AMF exposure time</td><td><code>3min</code>, <code>1.5min</code>, <code>1p5min</code>, <code>3min30s</code>, <code>3m30s</code>, <code>3-30min</code> (3 min 30 s), <code>90s</code></td></tr>
 <tr><td><code>#Vpp</code></td><td>AMF Vp-p set on the instrument</td><td><code>10Vpp</code>, <code>10Vp-p</code>, <code>10Vpk-pk</code>, <code>2p5Vpp</code>, <code>500mVpp</code></td></tr>
 <tr><td><code>#V</code></td><td>Measured AMF voltage</td><td><code>8.5V</code>, <code>8p5V</code>, <code>850mV</code></td></tr>
 <tr><td><code>#App</code></td><td>AMF current Ap-p <b>set on the power supply</b> (not the measured current)</td><td><code>2App</code>, <code>2Ap-p</code>, <code>1p5App</code>, <code>500mApp</code></td></tr>
@@ -145,10 +145,12 @@ after the first two; parts that are missing are simply left empty.</p>
 <tr><td><code>NC_#nM</code></td><td>Theoretical local nanocage concentration</td><td><code>NC_0.5nM</code>, <code>NC0.5nM</code>, <code>NCs_500pM</code>, <code>NC_2uM</code></td></tr>
 <tr><td><code>noNC</code></td><td>Gel <b>without nanocages</b> (concentration 0) — the AMF-only control, or a sham without NCs</td><td><code>noNC</code>, <code>no-NCs</code>, <code>NC_0nM</code></td></tr>
 <tr><td><code>premixed</code></td><td>NCs mixed into the collagen before gelation</td><td><code>premixed</code>, <code>premix</code>, <code>pre-mixed</code></td></tr>
-<tr><td><code>inc45min</code></td><td>NCs incubated on the polymerized gel for that time</td><td><code>inc45min</code>, <code>incubated_45min</code>, <code>incub_1h30min</code>, <code>inc1.5h</code></td></tr>
+<tr><td><code>inc45min</code></td><td>NCs incubated on the polymerized gel for that time</td><td><code>inc45min</code>, <code>incubated_45min</code>, <code>incub_1h30min</code>, <code>inc1.5h</code>, <code>45min_incubation</code></td></tr>
 <tr><td><code>other-…</code></td><td>Free note (use hyphens inside it); not read for anything else</td><td><code>other-dried-edges</code>, <code>other_rep2</code></td></tr>
 <tr><td>last part</td><td>File number shown in legends</td><td><code>..._1013</code> → “(1013)”</td></tr>
 </table>
+<p>A value that can be read in two ways, such as <code>2-5min</code> or <code>1-5kHz</code>, is left empty. The Files step and the
+run log say which names are unclear.</p>
 <div class="tip">The Files step shows what was read from every name before you run — check it there. Text in the <code>other-</code> note
 is ignored, so <code>other-noAMFcontrol</code> does not make a file “After AMF”.</div>
 
@@ -484,14 +486,14 @@ AMF effect and not the drift; experiments without any matching sham are left out
 and the planner says so.</p>
 <p><b>Settings to optimise.</b> Tick the settings that differ between experiments (ticked automatically when they vary in the
 data). <i>From</i>–<i>To</i> is the range in which suggestions may fall: widen it to the instrument's limits to explore.
-Suggestions are rounded to <i>Step</i>. <i>Log</i> treats equal ratios as equal steps (100→200 Hz like 500→1000 Hz).</p>
+Suggestions are rounded to <i>Step</i>, which is made finer automatically when the range in the data is small. <i>Log</i> treats equal ratios as equal steps (100→200 Hz like 500→1000 Hz).</p>
 <p><b>Fit model and suggest.</b> A Gaussian process (a smooth curve-fitting method that also gives its own uncertainty) is fitted
 to the experiments, and <i>expected improvement</i> picks the next experiments: points that are probably better than the best
 so far, or still very uncertain. Several suggestions are spread out so that one batch explores different places. The
 <b>Plan</b> tab gives each suggestion with its predicted response (± 1 SD) and a file name in the app's naming scheme;
 <b>Export plan (CSV)</b> saves it. <b>Response map</b> shows the prediction and its uncertainty over two settings;
 <b>Effects</b> shows each setting on its own and how relevant it is; <b>Model check</b> predicts each experiment from all the
-others (leave-one-out) — if R² there is low, trust the uncertainty more than the map.</p>
+others (leave-one-out, with the whole model fitted again without that experiment) — if R² there is low, trust the uncertainty more than the map.</p>
 <p><b>Graphs.</b> Above each graph: zoom and pan (the house button goes back), <b>Copy</b> (to paste into slides),
 <b>Save…</b> (PNG, PDF, SVG or TIFF, 300 dpi, white background even in night mode) and <b>Full screen</b> — or double-click
 the graph; <i>Esc</i> goes back. In full screen the x / y choices of the response map stay available, and <b>Show</b> can
@@ -595,6 +597,14 @@ never counted as replicates. For each group: number of gels, mean, SD, 95 % conf
 against 0 (t-test — the same as a paired t-test of before vs after — and the Wilcoxon signed-rank test). Between groups: difference of
 means with a 95 % CI, Welch's t-test, Mann–Whitney U and the effect size Hedges' g; p-values are Holm-adjusted within each metric
 (<code>_holm</code> columns).</p>
+<p><b>How far to trust a number.</b> The sheets <b>per file</b> and <b>changes</b> show for every After file whether it could be matched
+to the same place in the gel (<code>registration_status</code>, Section 19) and which imaging settings differ from its Before file
+(<code>imaging_settings_differ</code>). When only some pairs show the same place, the statistics are given twice (column
+<code>pairs</code>): for <i>all pairs</i> and for <i>same field only</i>. <code>n_gels_different_field</code> counts the gels that
+could not be matched, and <code>caution</code> marks groups of fewer than 4 gels. Alignment S and coherency are also given as an
+absolute change (after − before), because a % change is unstable when the start value is small.</p>
+<p>Files the quality check marked <i>check</i> are left out of these sheets, and of the change graphs on Results &amp; plots unless
+you untick <i>Leave out files the quality check marked ‘check’</i>.</p>
 <img class="shot" src="img/plot_stats.png" width="880">
 <p class="cap">Change by group with statistics: one dot per gel, bars = mean ± 95 % CI; the cards below the graph give the
 field-effect and NC-effect comparisons.</p>
