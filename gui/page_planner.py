@@ -168,7 +168,7 @@ class PlannerPage(Page):
         gl.addWidget(hint("Tick the settings that vary between your experiments. ‘From’–‘To’ is the range the "
                           "planner may suggest from — widen it to the instrument limits to explore (e.g. the coil's "
                           "highest frequency). Suggestions are rounded to ‘Step’, or limited to a list of values "
-                          "such as ‘200, 500’ (the two coils). ‘Log’ treats equal ratios as equal "
+                          "such as ‘200, 500’ (the two coils); it is made finer automatically when the range is small. ‘Log’ treats equal ratios as equal "
                           "steps (good for frequency and concentration)."))
         cl.addWidget(g)
 
@@ -430,6 +430,9 @@ class PlannerPage(Page):
                 elif use:
                     self._set(key, 3, d["lo"])
                     self._set(key, 4, d["hi"])
+                if use and key not in self._edited:      # a step that is fine enough for the range
+                    self._set(key, 5, PL.auto_step(key, d["lo"], d["hi"],
+                                                   self._cell(key, 6, check=True).isChecked()))
                 if key == "nc_conc_nM" and d["lo"] <= 0:
                     self._cell(key, 6, check=True).setChecked(False)
         n_s = self.exp["sample"].nunique() if len(self.exp) else 0
