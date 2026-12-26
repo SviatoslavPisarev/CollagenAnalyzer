@@ -7,8 +7,6 @@ spreadsheets ready for papers.
 
 Matsui Lab · Hunter College (CUNY) · version 1.5
 
-![Results & Plots page](docs/img/plot_perfile.png)
-
 ## Download and install (no Python needed)
 
 1. Open **[Actions → Build app](../../actions/workflows/build.yml)**, click the latest successful (green) run and download
