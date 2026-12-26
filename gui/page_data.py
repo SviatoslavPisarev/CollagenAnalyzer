@@ -977,7 +977,9 @@ class DataPage(Page):
         if bad:
             msgs.append(f"{len(bad)} file name(s) do not start with mmddyy_##_ and are grouped as 'other': "
                         + ", ".join(bad[:3]) + ("…" if len(bad) > 3 else ""))
-        unclear = [(self.rows[p]["name"], t) for p in sel for t in self.rows[p].get("problems") or ()]
+        key_of = {f["engine"]: f["key"] for f in self.fields() if not f["custom"]}
+        unclear = [(self.rows[p]["name"], t) for p in sel for k, t in self.rows[p].get("problems") or ()
+                   if key_of.get(k) not in self.overrides.get(p, {})]
         if unclear:
             msgs.append(f"{len(unclear)} part(s) of the file names are unclear — check these rows and correct them in "
                         "the table: " + "; ".join(f"{n_}: {t}" for n_, t in unclear[:3])

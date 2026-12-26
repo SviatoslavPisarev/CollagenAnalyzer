@@ -17,7 +17,9 @@ from ml import planner as PL
     ("NC_1nM_45min_incubation_AMF_500Hz_3min", (500, 180)), ("NC_1nM_45mininc_AMF_500Hz_3min", (500, 180)),
     ("AMF_500Hz_3min_45min_incubation", (500, 180)), ("AMF_500Hz_3min_incubated", (500, 180)),
     ("AMF_1000Hz_1-50min_incubated", (1000, 110)), ("inc45min_AMF_500Hz_3min", (500, 180)),
-    ("AMF_500Hz_3min_incubated_45min", (500, 180)),
+    ("AMF_500Hz_3min_incubated_45min", (500, 180)), ("rep1-500Hz_AMF_3min", (500, 180)),
+    ("AMF_500Hz_rep2-3min", (500, 180)), ("AMF_250-500Hz_3min", (None, 180)), ("sham_3min_incubated", (None, 180)),
+    ("inc45min_before_AMF_500Hz_3min", (500, 180)),
     ("AMF_500Hz_3min_37.5Vpp_1.188V_22.6App_200turns_0.7mTpk", (500, 180))])
 def test_amf_settings(tag, expected):
     assert core.parse_amf(f"110226_1_Collagen_3mgml_z_{tag}_1001") == expected
@@ -26,6 +28,7 @@ def test_amf_settings(tag, expected):
 @pytest.mark.parametrize("tag,expected", [
     ("45min_incubation_AMF_500Hz_3min", ("incubated", 2700)), ("inc45min", ("incubated", 2700)),
     ("incubated_1h30min_AMF_500Hz_3min", ("incubated", 5400)), ("45min_incubation_z", ("incubated", 2700)),
+    ("sham_3min_incubated", ("incubated", None)), ("45min_incubation_sham_3min", ("incubated", 2700)),
     ("AMF_500Hz_3min_incubated", ("incubated", None)), ("premixed_AMF_500Hz_3min", ("premixed", None))])
 def test_incubation(tag, expected):
     assert core.parse_mixing(f"110226_1_{tag}_1001") == expected
@@ -34,14 +37,17 @@ def test_incubation(tag, expected):
 @pytest.mark.parametrize("tag,condition", [
     ("AMF_500Hz_3min", "After AMF"), ("noAMF", "Before AMF"), ("no-AMF", "Before AMF"), ("without_AMF", "Before AMF"),
     ("beforeAMF", "Before AMF"), ("before_AMF", "Before AMF"), ("preAMF", "Before AMF"), ("afterAMF", "After AMF"),
-    ("premixed_AMF_500Hz", "After AMF"), ("noNC_AMF_500Hz", "After AMF"), ("noAMF_sham", "After sham")])
+    ("premixed_AMF_500Hz", "After AMF"), ("noNC_AMF_500Hz", "After AMF"), ("noAMF_sham", "After sham"),
+    ("inc45min_before_AMF_500Hz_3min", "After AMF"), ("premixed_before_AMF_500Hz", "After AMF"),
+    ("NC_0.5nM_incubated_45min_pre-AMF_500Hz", "After AMF"), ("inc45min_noAMF", "Before AMF"),
+    ("before_AMF_500Hz", "Before AMF"), ("inc45min_z_before_AMF", "Before AMF"), ("nano-AMF_500Hz", "After AMF")])
 def test_condition(tag, condition):
     assert core.parse_name(f"110226_1_{tag}_1001", "AMF")[2] == condition
 
 
 def test_unclear_names_are_reported():
     def n(tag):
-        return core.name_problems(f"110226_1_{tag}_1001")
+        return [msg for _, msg in core.name_problems(f"110226_1_{tag}_1001")]
     assert not n("Collagen_3mgml_NC_0.0259nM_inc45min_z_AMF_500Hz_3min_0.7mTpk")
     assert not n("Collagen_3mgml_z")
     assert "ambiguous" in n("AMF_500Hz_2-5min")[0]

@@ -169,7 +169,7 @@ class Model:
         d = self.U.shape[1]
         kern = ConstantKernel(1.0, (1e-3, 1e3)) * Matern(length_scale=np.full(d, 0.5), length_scale_bounds=(0.05, 20),
                                                          nu=2.5) + WhiteKernel(0.1, (1e-3, 10))
-        self.kernel0 = kern
+        self.kernel0, self._loo = kern, None
         self.gp = GaussianProcessRegressor(kern, normalize_y=True, n_restarts_optimizer=8, random_state=seed)
         import warnings
         with warnings.catch_warnings():
@@ -203,6 +203,8 @@ class Model:
         the held-out experiment, so nothing about it leaks into its own prediction."""
         import warnings
         from sklearn.gaussian_process import GaussianProcessRegressor
+        if self._loo is not None:                # the graph is redrawn more often than the model changes
+            return self._loo
         n = len(self.y)
         m, s = np.full(n, np.nan), np.full(n, np.nan)
         for i in range(n):
@@ -216,6 +218,7 @@ class Model:
                 g.fit(self.U[keep], self.y[keep])
             a, b = g.predict(self.U[i:i + 1], return_std=True)
             m[i], s[i] = a[0], b[0]
+        self._loo = (m, s)
         return m, s
 
     def suggest(self, n=4, direction="increase", xi=0.01, n_cand=4096, min_dist=0.1):

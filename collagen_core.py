@@ -575,7 +575,23 @@ NOT_AMF_RE = re.compile(r"(?<![a-z])(no|non|without|before|pre)[_\- ]?AMF", re.I
 
 def is_after_amf(name, after_pattern="AMF"):
     """True if the name marks an After-AMF file. A negated tag (noAMF, before_AMF, preAMF ...) does not count."""
-    return bool(re.search(after_pattern, NOT_AMF_RE.sub("_", name_core(name)), re.I))
+    return bool(re.search(after_pattern, _drop_not_amf(name_core(name)), re.I))
+
+
+def _not_amf(core):
+    """The negated AMF tag of a name (match or None). 'inc45min_before_AMF' and 'premixed_before_AMF' say when
+    the nanocages were added, not when the image was taken, so they do not count."""
+    for m in NOT_AMF_RE.finditer(core):
+        nc_step = re.search(rf"(?:inc|incub|incubated|incubation|premix|premixed)(?:[_\-]?{_DURATION})?[_\- ]?$",
+                            core[:m.start()], re.I)
+        if not (nc_step and m.group(1).lower() in ("before", "pre")):
+            return m
+    return None
+
+
+def _drop_not_amf(core):
+    m = _not_amf(core)
+    return core[:m.start()] + "_" + _drop_not_amf(core[m.end():]) if m else core
 
 
 def parse_amf(name):
@@ -591,7 +607,7 @@ def parse_amf(name):
 
 def _amf_freq(core):
     """(frequency in Hz or None, ambiguous text or None)."""
-    m = re.search(r"(\d+-)?(\d+(?:[.p]\d+)?)\s*([km]?)(hz)", core, re.I)
+    m = re.search(r"((?<![a-z\d.])\d+(?:[.p]\d+)?-)?(\d+(?:[.p]\d+)?)\s*([km]?)(hz)", core, re.I)
     if not m:
         return None, None
     if m.group(1):
@@ -609,7 +625,7 @@ def _amf_time(core):
     m = re.search(r"(?<![\d.])(\d{1,2})[-_:]([0-5]\d)\s*min", core, re.I)                  # 3-30min
     if m:
         return 60 * int(m.group(1)) + int(m.group(2)), None
-    m = re.search(r"(\d-)?(\d+(?:[.p]\d+)?)\s*min", core, re.I)                            # 3min, 1.5min, 1p5min
+    m = re.search(r"((?<![a-z\d.])\d+(?:[.p]\d+)?-)?(\d+(?:[.p]\d+)?)\s*min", core, re.I)                            # 3min, 1.5min, 1p5min
     if m:
         return (None, m.group(0)) if m.group(1) else (round(60 * _num(m.group(2))), None)
     m = re.search(r"(?<![a-z\d.])(\d+(?:[.p]\d+)?)\s*s(?:ec)?(?=$|[_\-\s.])", core, re.I)  # 90s
@@ -617,27 +633,28 @@ def _amf_time(core):
 
 
 def name_problems(name, after_pattern="AMF"):
-    """Parts of a file name that cannot be read safely, as a list of messages ([] if all is clear)."""
+    """Parts of a file name that cannot be read safely: a list of (value concerned, message), [] if all is clear.
+    The value is a key of MANUAL_KEYS, so a message can be dropped once that value was typed by hand."""
     core, out = name_core(name), []
-    neg = NOT_AMF_RE.search(core)
+    neg = _not_amf(core)
     after = not parse_sham(name) and is_after_amf(name, after_pattern)
     inc_free = find_incubation(core)[2]
     (hz, bad_f), (_, bad_t) = _amf_freq(inc_free), _amf_time(inc_free)
     if after and bad_f:
-        out.append(f"AMF frequency '{bad_f}' is ambiguous and was left empty; write e.g. 1.5kHz or 1p5kHz")
+        out.append(("amf_hz", f"AMF frequency '{bad_f}' is ambiguous and was left empty; write e.g. 1.5kHz or 1p5kHz"))
     if after and bad_t:
-        out.append(f"AMF time '{bad_t}' is ambiguous and was left empty; write 2.5min, 2p5min or 2min30s")
+        out.append(("amf_s", f"AMF time '{bad_t}' is ambiguous and was left empty; write 2.5min, 2p5min or 2min30s"))
     if neg and not after and not parse_sham(name):
         if hz is not None:
-            out.append(f"'{neg.group(0)}' marks this as a Before file although AMF settings are given; "
-                       "set the condition by hand if it was imaged after the field")
+            out.append(("condition", f"'{neg.group(0)}' marks this as a Before file although AMF settings are given; "
+                        "set the condition by hand if it was imaged after the field"))
         elif neg.group(1).lower() in ("no", "non", "without"):
-            out.append(f"'{neg.group(0)}' is read as Before AMF; if this is the second image of an untreated gel, "
-                       "mark it with _sham_")
+            out.append(("condition", f"'{neg.group(0)}' is read as Before AMF; if this is the second image of an "
+                        "untreated gel, mark it with _sham_"))
     m = re.search(r"(?:(?<=[_\-])|^)\d+(?:[.p]\d+)?\s*[muµ]?t(?:pk|peak|rms|pp)?(?=$|[_.\-])", core)
     if after and m and not B_RE.search(core):
-        out.append(f"'{m.group(0)}' looks like a magnetic field but was not read; write it with a capital T, "
-                   "e.g. 0.7mTpk")
+        out.append(("amf_b", f"'{m.group(0)}' looks like a magnetic field but was not read; write it with a "
+                    "capital T, e.g. 0.7mTpk"))
     return out
 
 
@@ -814,7 +831,7 @@ def find_incubation(core):
     p = INC_PRE_RE.search(core)
     if p:
         rest = core[:p.start()] + "_" + core[p.end():]
-        amf = re.search("AMF", core, re.I)
+        amf = re.search("AMF|sham", core, re.I)
         if amf is None or p.start() < amf.start() or _amf_time(rest)[0] is not None:
             return True, parse_duration(p.group(1)), rest
     return bool(m), None, INC_RE.sub("_", core)
@@ -2740,9 +2757,10 @@ def analyse_folder(P, folder, files, out, hs_given):
         name = os.path.splitext(os.path.basename(f))[0]
         PROGRESS.set_item(name)
         date, smp, cond = parse_name(name, P.after_pattern)
-        for msg in name_problems(name, P.after_pattern):
-            log(f"  WARNING: file name {name}: {msg}")
         man = manual(name)
+        for key, msg in name_problems(name, P.after_pattern):
+            if key not in man:
+                log(f"  WARNING: file name {name}: {msg}")
         cond = man.get("condition", cond)
         log(f"reading {name}")
         s, px, dz, times = load_stack(f, P.pixel_size, P.z_step, P.stack_axis, P.t_interval)
