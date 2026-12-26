@@ -246,6 +246,20 @@ def per_gel(exp, value="y", by=()):
     return out[np.isfinite(pd.to_numeric(out["value"], errors="coerce"))].reset_index(drop=True)
 
 
+# A spread this small next to the values themselves is floating-point noise, not information: a test on
+# it reports p = 1e-30 out of nothing (scipy calls this "catastrophic cancellation"). It happens when the
+# gels of a group hold the same number — a duplicated file, a constant metric — not in real measurements.
+TOL = 1e-9
+
+
+def _noise(spread, *values):
+    """True if `spread` is negligible next to the size of `values`."""
+    v = np.concatenate([np.asarray(x, float).ravel() for x in values])
+    v = v[np.isfinite(v)]
+    scale = max(float(np.max(np.abs(v))), 1.0) if v.size else 1.0
+    return not np.isfinite(spread) or spread <= TOL * scale
+
+
 def _tcrit(df):
     from scipy import stats
     return float(stats.t.ppf(0.975, df)) if df > 0 else np.nan
@@ -271,7 +285,7 @@ def _summarize(v):
         h = _tcrit(n - 1) * sem
         out.update(sd=sd, sem=sem, ci95_low=out["mean"] - h, ci95_high=out["mean"] + h,
                    dz=out["mean"] / sd if sd > 0 else np.nan)
-        if sd > 0:
+        if sd > 0 and not _noise(sd, v):
             out["p_ttest_vs0"] = float(stats.ttest_1samp(v, 0.0).pvalue)
         if np.any(v != 0):
             try:
@@ -303,7 +317,7 @@ def _compare(a, b):
     if na >= 2 and nb >= 2:
         va, vb = a.var(ddof=1), b.var(ddof=1)
         se = math.sqrt(va / na + vb / nb)
-        if se > 0:
+        if se > 0 and not _noise(se, a, b):
             df = (va / na + vb / nb) ** 2 / ((va / na) ** 2 / (na - 1) + (vb / nb) ** 2 / (nb - 1))
             h = _tcrit(df) * se
             out.update(diff_ci95_low=out["difference"] - h, diff_ci95_high=out["difference"] + h,
@@ -356,7 +370,7 @@ def within_day(ga, gb):
     out.update(within_day_difference=b, within_day_n_a=int(d["_x"].sum()), within_day_n_b=int((1 - d["_x"]).sum()))
     df = len(d) - day.nunique() - 1
     s2 = float(((y - b * x) ** 2).sum()) / df if df > 0 else 0.0
-    if s2 > 0:
+    if s2 > 0 and not _noise(math.sqrt(s2), d["value"]):
         se = math.sqrt(s2 / sxx)
         h = _tcrit(df) * se
         out.update(within_day_ci95_low=b - h, within_day_ci95_high=b + h,

@@ -266,3 +266,30 @@ def test_too_few_gels_cannot_reach_significance():
     top = t[t["y"] == "d_area_frac_pct"].iloc[0]
     assert top["rho"] == pytest.approx(1.0) and top["p"] > 0.05 and top["p_min"] > 0.05
     assert "too few gels" in CR.headline(t)[0]
+
+
+def test_no_test_is_run_on_values_that_do_not_vary():
+    """Gels holding the same number (a duplicated file, a constant metric) gave p = 1e-46 out of
+    floating-point noise. Such a group now gets no p-value at all."""
+    a, b = np.full(3, 0.2), np.full(3, 0.1)
+    near = a.copy()
+    near[0] += 1e-12
+    for x in (a, near):
+        c = GS.compare(x, b)
+        assert np.isnan(c["p_welch"]) and np.isnan(c["diff_ci95_low"])
+        assert c["difference"] == pytest.approx(0.1)          # the difference itself is still reported
+        assert np.isnan(GS.summarize(x)["p_ttest_vs0"])
+    real = GS.compare(np.array([.30, .20, .25]), np.array([.10, .12, .09]))
+    assert real["p_welch"] < 0.05                             # ordinary data is unaffected
+
+    def wd(vals):
+        e = pd.DataFrame([dict(date=f"d{d}", sample=f"{d}{arm}{i}", _src="", arm=arm, file="f", y=v)
+                          for d, row in enumerate(vals) for arm, vs in row.items() for i, v in enumerate(vs)])
+        g = GS.per_gel(e)
+        return GS.within_day(g[g["arm"] == GS.TREATED], g[g["arm"] == GS.SHAM])
+    flat = wd([{GS.TREATED: [0.2], GS.SHAM: [0.1]}] * 3)
+    assert np.isnan(flat["p_within_day"]) and flat["within_day_difference"] == pytest.approx(0.1)
+    rng = np.random.default_rng(0)
+    spread = wd([{GS.TREATED: list(.2 + rng.normal(0, .05, 2)), GS.SHAM: list(.1 + rng.normal(0, .05, 2))}
+                 for _ in range(3)])
+    assert spread["p_within_day"] < 0.05
