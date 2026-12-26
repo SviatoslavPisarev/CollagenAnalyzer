@@ -598,7 +598,10 @@ class PlotsPage(Page):
             for k, lab in [("bar", "Bars")]:
                 self.style_.addItem(lab, k)
         elif t == "stats":
-            for k, lab in [("pct", "% change (after vs before)"), ("diff", "Absolute change (after − before)")]:
+            ratio = self.metric_cb.currentData() in GS.RATIO_METRICS   # a log ratio needs a positive size
+            for k, lab in ([("pct", "% change (after vs before)")]
+                           + ([("logratio", "Ratio change, log (no upward bias)")] if ratio else [])
+                           + [("diff", "Absolute change (after − before)")]):
                 self.style_.addItem(lab, k)
         elif t == "param":
             for k, lab, _ in self.param_x():
@@ -1194,6 +1197,8 @@ class PlotsPage(Page):
         change = self.style_.currentData() or "pct"
         exp, notes = self._changes(files, change)
         unit = "%" if change == "pct" else ""
+        if change == "logratio" and col in GS.ABS_METRICS:
+            raise ValueError(f"{mlabel.split(' (')[0]} is not a ratio: choose ‘% change’ or ‘Absolute change’.")
         info = self.store.info
         ctrl = exp["arm"].isin(GS.CONTROL_ARMS)
         key = self.group_by.currentData() if self.layout_.currentData() == "group" else None
@@ -1208,6 +1213,10 @@ class PlotsPage(Page):
                 panels.append((lab, sub))
         axs = self._axes(len(panels))
         texts = []
+
+        def show(v):                            # a difference or CI bound as text; log ratios as % of the typical gel
+            return f"{GS.pct_of_log(v):+.0f} %" if change == "logratio" else f"{v:+.3g}{unit}"
+
         rng = np.random.default_rng(0)
         for a, (gname, sub) in zip(axs, panels):
             gels = GS.per_gel(sub, "y")
@@ -1232,7 +1241,8 @@ class PlotsPage(Page):
                                capthick=S["err_lw"])
                 if S["points"]:
                     self._points(a, x, v, c, S, rng)
-                a.annotate(f"n = {int(st['n_gels'])}\n{GS.fmt_p(st['p_ttest_vs0'])}"
+                extra = f"\n= {GS.pct_of_log(st['mean']):+.0f} % typical" if change == "logratio" else ""
+                a.annotate(f"n = {int(st['n_gels'])}\n{GS.fmt_p(st['p_ttest_vs0'])}{extra}"
                            + ("\n(few gels)" if 2 <= st["n_gels"] < GS.MIN_GELS else ""), (x, 1.0),
                            xycoords=("data", "axes fraction"), ha="center", va="top", fontsize=S["size_annot"],
                            color="#333")
@@ -1243,9 +1253,9 @@ class PlotsPage(Page):
                 self.plotted.append(dict(panel=gname, row="summary", arm=arm,
                                          **{k: st[k] for k in st.index if k not in ("arm",)}))
             for _, cr in comp.iterrows():
-                head = f"{(gname + ': ') if gname else ''}{cr['group_a']} vs {cr['group_b']}: Δ {cr['difference']:+.3g}{unit}"
+                head = f"{(gname + ': ') if gname else ''}{cr['group_a']} vs {cr['group_b']}: Δ {show(cr['difference'])}"
                 if np.isfinite(cr["p_welch"]):
-                    texts.append(f"{head} [{cr['diff_ci95_low']:+.3g}, {cr['diff_ci95_high']:+.3g}], "
+                    texts.append(f"{head} [{show(cr['diff_ci95_low'])}, {show(cr['diff_ci95_high'])}], "
                                  f"Welch {GS.fmt_p(cr['p_welch'])} (Holm {GS.fmt_p(cr['p_welch_holm'])}), "
                                  f"Mann–Whitney {GS.fmt_p(cr['p_mannwhitney'])}, g = {cr['hedges_g']:.2f}")
                 else:
@@ -1257,8 +1267,9 @@ class PlotsPage(Page):
             lo, hi = a.get_ylim()
             a.set_ylim(lo, hi + 0.22 * (hi - lo))
             a.set_title(gname)
-        ylab = (f"{mlabel.split(' (')[0]}: change (%)" if change == "pct"
-                else f"Δ {mlabel} (after − before)")
+        ylab = (f"{mlabel.split(' (')[0]}: change (%)" if change == "pct" else
+                f"{mlabel.split(' (')[0]}: log ratio log(after / before)" if change == "logratio" else
+                f"Δ {mlabel} (after − before)")
         self._finish(axs, "", ylab, f"{mlabel.split(' (')[0]}: change by group", bars=True)
         cards = []
         for r in [x for x in self.plotted if x.get("row") == "comparison"][:3]:
@@ -1266,14 +1277,19 @@ class PlotsPage(Page):
             head, _, tail = what.partition(" (")
             label = f"{head[:1].upper() + head[1:]} · {tail.rstrip(')')}" if tail else what
             if np.isfinite(r.get("p_welch", np.nan)):
-                cards.append((label, f"{r['difference']:+.3g}{unit}",
-                              f"95 % CI {r['diff_ci95_low']:.3g} to {r['diff_ci95_high']:.3g} · Welch "
-                              + GS.fmt_p(r["p_welch"]),
+                day = (f" · within days {show(r['within_day_difference'])}, {GS.fmt_p(r['p_within_day'])}"
+                       if np.isfinite(r.get("p_within_day", np.nan)) else "")
+                cards.append((label, show(r["difference"]),
+                              f"95 % CI {show(r['diff_ci95_low'])} to {show(r['diff_ci95_high'])} · Welch "
+                              + GS.fmt_p(r["p_welch"]) + day,
                               f"Holm {GS.fmt_p(r['p_welch_holm'])} · g {r['hedges_g']:.2g} · "
                               f"{int(r['n_a'])} vs {int(r['n_b'])} gels", False))
             else:
-                cards.append((label, f"{r['difference']:+.3g}{unit}", "Needs ≥ 2 gels in each group for a test",
+                cards.append((label, show(r["difference"]), "Needs ≥ 2 gels in each group for a test",
                               f"{int(r['n_a'])} vs {int(r['n_b'])} gels", False))
+        worst = [r for r in self.plotted if r.get("row") == "comparison" and r.get("caution")]
+        if worst:
+            cards.append(("Before you report this", "", max((r["caution"] for r in worst), key=len), "", True))
         have = set(exp["arm"])
         if GS.TREATED in have and GS.SHAM not in have:
             cards.append(("Before you report this", "", "No sham gel is ticked: the field effect (NC + AMF vs "
@@ -1283,7 +1299,10 @@ class PlotsPage(Page):
                           "those comparisons.", "", True))
         self._set_cards(cards)
         self.note.setText("Dots = gels (After files of a gel averaged), bars = mean ± 95 % CI. Above each bar: paired test of "
-                          "the change against 0 (t-test). " + (" | ".join(texts[3:]) if len(texts) > 3 else
+                          "the change against 0 (t-test)."
+                          + (" A % change of a size or a density is biased upwards; ‘Ratio change, log’ removes "
+                             "that bias." if change == "pct" and col in GS.RATIO_METRICS else "")
+                          + (" " if texts else "") + (" | ".join(texts[3:]) if len(texts) > 3 else
                                                                "Comparisons in the cards; all numbers in the CSV export."
                                                                if texts else
                           "Tick sham gels too for the field-effect comparison (NC + AMF vs sham).")

@@ -1,29 +1,36 @@
 """Strongest correlations in the tile tables (used by the Patterns page).
 
-Four levels, each with its own replicate so that tiles of one image are not counted as
-independent samples:
+Four levels. The gel is the replicate at every level: tiles, images of one stack and the Before and
+After files of one gel are not independent, so they never count as separate samples.
 
-  settings   AMF/NC settings vs the change after AMF (after − before, one value per sample/gel):
-             what drives remodeling. Changes of the tile-type shares are included once tile
+  settings   AMF/NC settings vs the change after AMF (after − before, one value per gel; sham gels are
+             left out): what drives remodeling. Changes of the tile-type shares are included once tile
              types have been found.
-  files      metric vs metric, one value per file (mean of its tiles).
-  tiles      metric vs metric inside each image (tile by tile); summarised as the median ρ over
-             images, tested with a sign test across images.
-  depth      metric vs depth z inside each file (image means of a z-stack); median ρ over files,
-             sign test across files.
+  files      metric vs metric, one value per gel (mean of its files).
+  tiles      metric vs metric inside each image (tile by tile): ρ of every image, averaged per gel.
+  depth      metric vs depth z inside each z-stack (image means): ρ of every stack, averaged per gel.
 
 Spearman's ρ (rank correlation: any monotonic relation, robust to outliers) is used throughout.
+p-values do not rely on large samples:
+  settings, files   permutation test: how often does shuffling the gels give a ρ at least as large?
+                    (all orders up to 8 gels, 9999 random ones above)
+  tiles, depth      sign-flip test of the mean ρ per gel against 0 (all sign patterns up to 14 gels)
+The smallest p that is possible with the given gels is kept (p_min): with fewer than 5 (settings, files)
+or 6 gels (tiles, depth) p < 0.05 cannot be reached, however strong the correlation looks.
 p-values are corrected for the number of pairs tested (Benjamini–Hochberg q). Ranking is by |ρ|;
 with few samples a large |ρ| can still be chance, so q and n are shown next to it.
 """
+import itertools
+from functools import lru_cache
+
 import numpy as np
 import pandas as pd
 
 from ml import patterns as PT
 from ml import planner as PL
 
-LEVELS = [("settings", "Settings vs change after AMF (per sample)"),
-          ("files", "Metric vs metric (per file)"),
+LEVELS = [("settings", "Settings vs change after AMF (per gel)"),
+          ("files", "Metric vs metric (per gel)"),
           ("tiles", "Metric vs metric (inside images)"),
           ("depth", "Metric vs depth z (per z-stack)")]
 # pairs that move together because of how they are measured, not because of the biology
@@ -72,19 +79,71 @@ def bh(p):
     return q
 
 
+@lru_cache(maxsize=32)
+def _orders(n):
+    """Permutations of n items (rows): all of them up to n = 8, else 9999 random ones and the original order."""
+    if n <= 8:
+        return np.array(list(itertools.permutations(range(n))))
+    rng = np.random.default_rng(0)
+    return np.vstack([np.arange(n), *(rng.permutation(n) for _ in range(9999))])
+
+
+@lru_cache(maxsize=32)
+def _signs(n):
+    """Sign patterns of n values (rows): all of them up to n = 14, else 9999 random ones and all plus."""
+    if n <= 14:
+        return np.array(list(itertools.product((1, -1), repeat=n)))
+    return np.vstack([np.ones(n, int), np.random.default_rng(0).choice((1, -1), (9999, n))])
+
+
 def _spearman(x, y):
+    """Spearman's rho, its permutation p-value (two-sided) and the smallest p possible with these values."""
+    from scipy.stats import rankdata
+    a, b = rankdata(x), rankdata(y)
+    a, b = a - a.mean(), b - b.mean()
+    norm = np.sqrt((a * a).sum() * (b * b).sum())
+    if not norm > 0:
+        return np.nan, np.nan, np.nan
+    r = float((a * b).sum() / norm)
+    null = np.abs(b[_orders(len(a))] @ a) / norm
+    top = float(np.abs(np.sort(a) @ np.sort(b)) / norm), float(np.abs(np.sort(a) @ np.sort(b)[::-1]) / norm)
+    p_min = max(float(np.mean(null >= max(top) - 1e-9)), 1 / len(null))
+    return r, float(np.mean(null >= abs(r) - 1e-9)), p_min
+
+
+def _rho_z(x, y):
+    """Spearman's rho alone (one stack; its own p-value is not used)."""
     from scipy.stats import spearmanr
-    r, p = spearmanr(x, y)
-    return float(r), float(p)
+    return float(spearmanr(x, y)[0])
 
 
-def _sign_p(k, n):
-    from scipy.stats import binomtest
-    return float(binomtest(int(k), int(n), 0.5).pvalue) if n else np.nan
+def _sign_flip_p(v):
+    """Two-sided p of mean(v) = 0 when every value could as well have the opposite sign (one value per gel)."""
+    v = np.asarray(v, float)
+    null = np.abs(_signs(len(v)) @ v)
+    return float(np.mean(null >= abs(v.sum()) - 1e-9))
+
+
+def _gel_key(df):
+    """date | sample | tile table: identifies a gel. Files without a sample stand for themselves."""
+    own = df["file"].astype(str) if "file" in df else pd.Series("", index=df.index)
+    smp = df["sample"].astype(str) if "sample" in df else own
+    date = df["date"].astype(str) if "date" in df else pd.Series("", index=df.index)
+    src = df["_tiles_csv"].astype(str) if "_tiles_csv" in df else pd.Series("", index=df.index)
+    return date + "|" + smp + "|" + src
+
+
+def _per_gel_row(x, y, rhos, gels, linked, what):
+    """One result row from the rho of every image or stack: averaged per gel, sign-flip test over the gels."""
+    g = pd.Series(rhos, dtype=float).groupby(np.asarray(gels, dtype=object)).mean().to_numpy()
+    m, n = float(g.mean()), len(g)
+    k = int((np.sign(g) == np.sign(m)).sum()) if m else 0
+    return (x, y, m, n, _sign_flip_p(g), linked, "gels", f"same sign in {k} of {n} gels ({len(rhos)} {what})",
+            2 / 2 ** n if n <= 14 else 1e-4)
 
 
 def _finish(rows, hide_linked):
-    t = pd.DataFrame(rows, columns=["x", "y", "rho", "n", "p", "linked", "unit_of_n", "extra"])
+    t = pd.DataFrame(rows, columns=["x", "y", "rho", "n", "p", "linked", "unit_of_n", "extra", "p_min"])
     if t.empty:
         return t
     if hide_linked:
@@ -123,13 +182,12 @@ def sample_changes(ft, features, change=None):
     """One row per sample with a Before- and an After-AMF file: after − before mean of each metric (d_<metric>),
     the sample's settings (from its After file), and the type-share changes if `change` (patterns.paired_change)
     is given."""
-    src = ft["_tiles_csv"] if "_tiles_csv" in ft else pd.Series("", index=ft.index)
-    key = ft["date"].astype(str) + "|" + ft["sample"].astype(str) + "|" + src.astype(str)
+    key = _gel_key(ft)
     setcols = [k for k in PL.VAR if k in ft]
     rows = []
     for _, g in ft.groupby(key, sort=False):
         b = g[g["condition"].astype(str).eq("Before AMF")]
-        a = g[g["condition"].astype(str).str.startswith("After")]
+        a = g[g["condition"].astype(str).eq("After AMF")]            # sham gels had no field
         if b.empty or a.empty:
             continue
         r = dict(sample=g["sample"].iloc[0], date=g["date"].iloc[0],
@@ -138,7 +196,7 @@ def sample_changes(ft, features, change=None):
             r["d_" + f] = float(a[f].mean() - b[f].mean())
         for k in setcols:
             v = a[k].dropna()
-            r[k] = float(v.iloc[0]) if len(v) else np.nan
+            r[k] = float(v.iloc[0]) if v.nunique() == 1 else np.nan   # exposed at several settings: not usable
         rows.append(r)
     ch = pd.DataFrame(rows)
     if change is not None and len(change) and len(ch):
@@ -162,32 +220,41 @@ def by_settings(tiles, features, change=None, min_n=4, hide_linked=True):
             d = ch[[x, y]].apply(pd.to_numeric, errors="coerce").dropna()
             if len(d) < min_n or d[x].nunique() < 2 or d[y].nunique() < 2:
                 continue
-            r, p = _spearman(d[x], d[y])
-            rows.append((x, y, r, len(d), p, False, "samples", f"{d[x].nunique()} levels"))
+            r, p, p_min = _spearman(d[x], d[y])
+            rows.append((x, y, r, len(d), p, False, "gels", f"{d[x].nunique()} levels", p_min))
     return _finish(rows, hide_linked), ch
 
 
+def gel_table(ft, features):
+    """One row per gel: the mean of each metric over the gel's files (Before and After together)."""
+    g = ft.groupby(_gel_key(ft), sort=False)
+    out = g[[c for c in ("date", "sample") if c in ft]].first().join(g[features].mean())
+    out["n_files"] = g.size()
+    return out.reset_index(drop=True)
+
+
 def between_files(tiles, features, min_n=5, hide_linked=True):
-    ft = file_table(tiles, features)
+    ft = gel_table(file_table(tiles, features), features)
     rows = []
     for i, x in enumerate(features):
         for y in features[i + 1:]:
             d = ft[[x, y]].dropna()
             if len(d) < min_n or d[x].nunique() < 3 or d[y].nunique() < 3:
                 continue
-            r, p = _spearman(d[x], d[y])
-            rows.append((x, y, r, len(d), p, frozenset((x, y)) in LINKED, "files", ""))
+            r, p, p_min = _spearman(d[x], d[y])
+            rows.append((x, y, r, len(d), p, frozenset((x, y)) in LINKED, "gels", "", p_min))
     return _finish(rows, hide_linked), ft
 
 
 def inside_images(tiles, features, min_tiles=15, hide_linked=True):
-    """Per image Spearman matrix of the tile metrics; per pair: median ρ, images, share with the median's sign."""
+    """Per image Spearman matrix of the tile metrics; per pair: mean ρ over gels (images averaged per gel)."""
     keys = [c for c in ("file", "t_index", "z_index") if c in tiles]
-    per = {}                                   # (x, y) -> list of ρ over images
+    per, gels = {}, {}                         # (x, y) -> ρ of every image, and the gel of every image
     for _, g in tiles.groupby(keys, sort=False):
         X = g[features].apply(pd.to_numeric, errors="coerce").dropna()
         if len(X) < min_tiles:
             continue
+        gel = _gel_key(g.iloc[:1]).iloc[0]
         R = X.rank().to_numpy(float)
         sd = R.std(0)
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -196,19 +263,15 @@ def inside_images(tiles, features, min_tiles=15, hide_linked=True):
             for j in range(i + 1, len(features)):
                 if sd[i] > 0 and sd[j] > 0 and np.isfinite(C[i, j]):
                     per.setdefault((x, features[j]), []).append(C[i, j])
+                    gels.setdefault((x, features[j]), []).append(gel)
     rows = []
     for (x, y), v in per.items():
-        v = np.asarray(v)
-        med = float(np.median(v))
-        k = int((np.sign(v) == np.sign(med)).sum()) if med else 0
-        n = len(v)
-        rows.append((x, y, med, n, _sign_p(k, n) if med else 1.0, frozenset((x, y)) in LINKED, "images",
-                     f"same sign in {k} of {n} images"))
+        rows.append(_per_gel_row(x, y, v, gels[(x, y)], frozenset((x, y)) in LINKED, "images"))
     return _finish(rows, hide_linked), per
 
 
 def with_depth(tiles, features, min_z=4, hide_linked=True):
-    """Per file (z-stack): ρ of each metric's image mean with z; median over files and sign test."""
+    """Per z-stack: ρ of each metric's image mean with z; mean over gels (stacks averaged per gel)."""
     if "z_um" not in tiles:
         return _finish([], hide_linked), {}
     t = tiles.copy()
@@ -216,6 +279,7 @@ def with_depth(tiles, features, min_z=4, hide_linked=True):
     img = t.groupby(["file", "z_um"])[features].agg(lambda s: pd.to_numeric(s, errors="coerce").mean())
     img = img.reset_index()
     per = {}                                   # metric -> list of (file, ρ, condition)
+    gel_of = _gel_key(t).groupby(t["file"]).first()
     cond = t.groupby("file")["condition"].first() if "condition" in t else pd.Series(dtype=str)
     for fname, g in img.groupby("file", sort=False):
         if g["z_um"].nunique() < min_z:
@@ -223,16 +287,12 @@ def with_depth(tiles, features, min_z=4, hide_linked=True):
         for f in features:
             d = g[["z_um", f]].dropna()
             if len(d) >= min_z and d[f].nunique() > 1:
-                per.setdefault(f, []).append((fname, _spearman(d["z_um"], d[f])[0], str(cond.get(fname, ""))))
+                per.setdefault(f, []).append((fname, _rho_z(d["z_um"], d[f]), str(cond.get(fname, ""))))
     rows = []
     for f, lst in per.items():
-        v = np.array([r for _, r, _ in lst if np.isfinite(r)])
-        if not len(v):
-            continue
-        med = float(np.median(v))
-        k = int((np.sign(v) == np.sign(med)).sum()) if med else 0
-        rows.append(("z_um", f, med, len(v), _sign_p(k, len(v)) if med else 1.0, False, "z-stacks",
-                     f"same sign in {k} of {len(v)} stacks"))
+        ok = [(r, gel_of[name]) for name, r, _ in lst if np.isfinite(r)]
+        if ok:
+            rows.append(_per_gel_row("z_um", f, [r for r, _ in ok], [g for _, g in ok], False, "stacks"))
     return _finish(rows, hide_linked), (img, per)
 
 
@@ -255,7 +315,8 @@ def headline(t, top=3, q_max=0.1):
         return []
     out = []
     for _, r in t.head(top).iterrows():
-        sure = ("unlikely to be chance" if r["q"] < 0.05 else "possibly real" if r["q"] < q_max
+        sure = ("too few gels to tell" if r["p_min"] > 0.05 else
+                "unlikely to be chance" if r["q"] < 0.05 else "possibly real" if r["q"] < q_max
                 else "could be chance")
         direction = "goes up" if r["rho"] > 0 else "goes down"
         out.append(f"{r['y_label']} {direction} with {r['x_label']}: ρ = {r['rho']:+.2f} ({r['strength']}, "

@@ -8,7 +8,7 @@ FEATS = ["area_frac_pct", "length_density_um_per_um2", "pore_lt_mean_um", "fiber
 
 
 def tiles(seed=1):
-    """8 gels (Before/After), 5 depths, 6×6 tiles. After AMF, S rises with frequency; S also rises with depth;
+    """8 gels (Before/After), 5 depths, 6×6 tiles. Every gel its own sample, so gels are the replicates. After AMF, S rises with frequency; S also rises with depth;
     fiber thickness is pure noise."""
     rng = np.random.default_rng(seed)
     rows = []
@@ -21,6 +21,7 @@ def tiles(seed=1):
                         dens = 30 + rng.normal(0, 5)
                         S = 0.2 + (0.0003 * freq if after else 0) + rng.normal(0, 0.05) + 0.02 * z
                         rows.append(dict(file=f"f{s}_{cond[0]}", sample=f"s{s}", date="010126", condition=cond,
+                                         _tiles_csv="t.csv",
                                          arm="NC + AMF", amf_freq_hz=freq if after else np.nan, nc_conc_nM=1.0,
                                          t_index=0, z_index=z, z_um=float(z), tile_row=tr, tile_col=tc,
                                          area_frac_pct=dens, length_density_um_per_um2=dens / 10 + rng.normal(0, .3),
@@ -35,7 +36,7 @@ def test_settings_finds_frequency_effect():
     assert len(ch) == 8
     top = t.iloc[0]
     assert top["x"] == "amf_freq_hz" and top["y"] in ("d_order_S", "d_coherency")
-    assert top["rho"] > 0.9 and top["q"] < 0.01 and top["unit_of_n"] == "samples"
+    assert top["rho"] > 0.9 and top["q"] < 0.05 and top["unit_of_n"] == "gels"
     noise = t[t["y"] == "d_fiber_lt_mean_um"].iloc[0]
     assert abs(noise["rho"]) < abs(top["rho"])
 
@@ -50,14 +51,14 @@ def test_linked_pairs_hidden_or_flagged():
 def test_inside_images_uses_images_as_units():
     t, per = CR.run("tiles", tiles(), FEATS, hide_linked=False)
     r = t[(t["x"] == "area_frac_pct") & (t["y"] == "pore_lt_mean_um")].iloc[0]
-    assert r["rho"] < -0.8 and r["n"] == 80 and r["unit_of_n"] == "images"
+    assert r["rho"] < -0.8 and r["n"] == 8 and r["unit_of_n"] == "gels"
     assert len(per[("area_frac_pct", "pore_lt_mean_um")]) == 80
 
 
 def test_depth_trend():
     t, _ = CR.run("depth", tiles(), FEATS)
     top = t.iloc[0]
-    assert top["y"] in ("order_S", "coherency") and top["rho"] > 0.8 and top["n"] == 16
+    assert top["y"] in ("order_S", "coherency") and top["rho"] > 0.8 and top["n"] == 8
     assert CR.headline(t)[0].startswith(("alignment S goes up", "coherency goes up"))
 
 

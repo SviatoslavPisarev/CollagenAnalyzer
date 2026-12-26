@@ -410,10 +410,10 @@ class PatternsPage(Page):
                 txt += ("<i>None is clearly beyond chance yet (all q ≥ 0.1): treat these as leads and add samples."
                         "</i>")
         else:
-            txt = {"settings": "No sample has a Before- and an After-AMF file with settings that differ between "
-                               "samples (need at least 4 samples with two or more values of a setting).",
+            txt = {"settings": "No gel has a Before- and an After-AMF file with settings that differ between "
+                               "gels (need at least 4 gels with two or more values of a setting).",
                    "depth": "No file has images at 4 or more depths (z-stacks).",
-                   }.get(level, "Not enough files or images to correlate (need at least 5).")
+                   }.get(level, "Not enough gels or images to correlate (metric vs metric per gel needs at least 5 gels).")
         self.corr_label.setText(txt)
         t = table
         rows = pd.DataFrame({
@@ -463,17 +463,11 @@ class PatternsPage(Page):
             d[[x, y]] = d[[x, y]].apply(pd.to_numeric, errors="coerce")
             d = d.dropna(subset=[x, y])
             ax = fig.add_subplot(111)
-            if c["level"] == "files" and "condition" in d:
-                for cond, g in d.groupby(d["condition"].astype(str).str.startswith("After")):
-                    ax.scatter(g[x], g[y], s=36, color=style.AFTER if cond else style.BEFORE,
-                               label="after AMF" if cond else "before AMF", edgecolors="white", linewidths=0.5,
-                               zorder=3)
-                ax.legend(fontsize=8, frameon=False)
-            else:
-                ax.scatter(d[x], d[y], s=44, color=style.ACCENT, edgecolors="white", linewidths=0.5, zorder=3)
-                for _, row in d.iterrows():
-                    ax.annotate(str(row.get("sample", "")).split("_")[-1], (row[x], row[y]), fontsize=7,
-                                xytext=(4, 3), textcoords="offset points", color="#555")
+            ax.scatter(d[x], d[y], s=44, color=style.ACCENT, edgecolors="white", linewidths=0.5, zorder=3)
+            for _, row in d.iterrows():
+                ax.annotate(str(row.get("sample", "")).split("_")[-1], (row[x], row[y]), fontsize=7,
+                            xytext=(4, 3), textcoords="offset points", color="#555")
+            if c["level"] == "settings":
                 ax.axhline(0, color="#999", lw=0.8, ls=":")
             if len(d) >= 3 and d[x].nunique() > 1:
                 k, b0 = np.polyfit(d[x], d[y], 1)
@@ -499,7 +493,7 @@ class PatternsPage(Page):
             ax2 = fig.add_subplot(1, 2, 2)
             v = np.asarray(c["data"].get((x, y), c["data"].get((y, x), [])))
             ax2.hist(v, bins=np.linspace(-1, 1, 21), color=style.ACCENT, alpha=0.85)
-            ax2.axvline(np.median(v) if len(v) else 0, color=style.AFTER, lw=2)
+            ax2.axvline(r["rho"], color=style.AFTER, lw=2)
             ax2.axvline(0, color="#999", lw=0.8, ls=":")
             ax2.set_xlabel("ρ inside each image")
             ax2.set_ylabel("images")
@@ -517,7 +511,7 @@ class PatternsPage(Page):
                         label=lab)
             ax.set_xlabel(r["x_label"])
             ax.set_ylabel(r["y_label"])
-            ax.set_title(title + " (each line = one z-stack)", fontsize=10)
+            ax.set_title(title + " (each line = one z-stack; n counts gels)", fontsize=10)
             if seen:
                 ax.legend(fontsize=8, frameon=False)
         fig.canvas.draw_idle()
@@ -541,8 +535,8 @@ class PatternsPage(Page):
                                                                                      index=False)
                 if self.corr and len(self.corr["table"]):
                     t = self.corr["table"]
-                    t[["y_label", "x_label", "rho", "strength", "n", "unit_of_n", "p", "q", "linked", "extra", "x",
-                       "y"]].rename(columns={"y_label": "metric", "x_label": "with", "unit_of_n": "n counts",
+                    t[["y_label", "x_label", "rho", "strength", "n", "unit_of_n", "p", "q", "linked", "extra", "p_min",
+                       "x", "y"]].rename(columns={"y_label": "metric", "x_label": "with", "unit_of_n": "n counts",
                                              "extra": "note"}).to_excel(xw, sheet_name="correlations", index=False)
                 pd.DataFrame([("features", ", ".join(r["feats"] if r else self.corr["feats"])),
                               ("method", self.method.currentText() if r else ""),

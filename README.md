@@ -79,8 +79,10 @@ section 23 of the manual.
 The **Patterns** page clusters the per-tile table into structure types (Gaussian mixture or k-means on standardised tile
 metrics), names them ("aligned, sparse", …), and shows how their share changes after AMF per sample, where they sit in the
 image (tile maps, before and after side by side) and how the tiles spread (PCA / t-SNE). It also ranks the **strongest
-correlations**: AMF settings vs each sample's change after AMF, metric vs metric (per file or inside images) and metric vs
-depth, with Spearman's ρ, n and a multiple-testing q. See section 16.
+correlations**: AMF settings vs each gel's change after AMF, metric vs metric (per gel or inside images) and metric vs
+depth, with Spearman's ρ, n and a multiple-testing q. The gel is the replicate everywhere, and the p-values come from
+permuting or sign-flipping the gels, so they hold at the few gels these experiments have: with 4 gels no correlation can
+reach q < 0.05, however perfect it looks. See section 16.
 
 ### Fiber model (new)
 
@@ -111,9 +113,15 @@ Plots**, *Change by group with statistics* shows one dot per gel with these numb
 the sham change. The **Experiment Planner** subtracts the sham change by default, so it models the AMF effect and not the
 drift from drying or re-imaging. See section 18 of the manual.
 
+Sizes and densities are also compared as **log ratios** (`log(after / before)`), because the mean % change of a ratio is
+biased upwards — with a field-to-field spread of 30 %, gels that did not change average +9 %. The statistics sheet reports
+the log ratio back as the % change of the typical gel (`mean_as_pct`).
+
 The sheets also say how far each number can be trusted: `registration_status` and `imaging_settings_differ` for every pair,
 separate statistics for the pairs that show the same place in the gel (`pairs` column), and a `caution` for groups of fewer
-than 4 gels. Alignment S and coherency are given as absolute changes too.
+than 4 gels. If the arms are not spread evenly over the imaging days, drift between days looks like a field effect, so with
+gels from several days the arms are also compared inside each day (`p_within_day`). Besides the Holm correction within a
+metric, the `_holm_all_metrics` columns correct over all metrics of a group, for when no metric was chosen in advance. Alignment S and coherency are given as absolute changes too.
 
 ### Registration and local change maps (new)
 

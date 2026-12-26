@@ -2,9 +2,11 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 import collagen_core as core
 import gelstats as GS
+from ml import correlate as CR
 from ml import planner as PL
 
 
@@ -126,3 +128,168 @@ def test_loo_does_not_use_the_held_out_point():
     y2 = y.copy()
     y2[0] += 50                                                           # changes only the held-out value
     assert PL.Model(sp, X, y).loo()[0][0] == pytest.approx(PL.Model(sp, X, y2).loo()[0][0])
+
+
+# ---------------------------------------------------------------- how often a method cries wolf
+def _null_gels(rng, n, cv=0.3, arms=("After AMF",), dates=("110226",)):
+    """Gels where nothing happens: before and after differ only by the spread between fields of view."""
+    rows, i = [], 0
+    for arm in arms:
+        for d in dates:
+            for _ in range(n):
+                i += 1
+                b, a = np.exp(rng.normal(0, np.log(1 + cv ** 2) ** .5, 2))
+                k = dict(date=d, sample=f"{d}_{i}", _src="A", nc_conc_nM=0.5, qc_status="ok",
+                         registration_status="registered", imaging_settings_differ="")
+                rows.append(dict(k, file=f"{d}_{i}_b", condition="Before AMF", area_frac_pct_mean=10 * b))
+                rows.append(dict(k, file=f"{d}_{i}_a", condition=arm, area_frac_pct_mean=10 * a))
+    return pd.DataFrame(rows)
+
+
+def test_log_ratio_is_unbiased_where_percent_change_is_not():
+    """The mean % change of gels that did not change is positive; the log ratio is not."""
+    rng = np.random.default_rng(0)
+    pct, log = [], []
+    for _ in range(300):
+        pf = _null_gels(rng, 8, cv=0.3)
+        pct.append(GS.pair_changes(pf, "area_frac_pct", change="pct")[0]["y"].mean())
+        log.append(GS.pair_changes(pf, "area_frac_pct", change="logratio")[0]["y"].mean())
+    assert np.mean(pct) > 5                                   # ~ +9 % out of nothing
+    assert abs(np.mean(log)) < 0.03                           # log ratio: centred on no change
+    assert abs(GS.pct_of_log(np.mean(log))) < np.mean(pct) / 3
+
+
+def _arms(rng, design, drift=1.0):
+    """per-pair table with day-to-day drift and no field effect; design: (AMF gels, sham gels) of each day."""
+    rows = []
+    for d, ns in enumerate(design):
+        m = rng.normal(0, drift)
+        for arm, n in zip((GS.TREATED, GS.SHAM), ns):
+            rows += [dict(date=f"d{d}", sample=f"{d}{arm}{i}", _src="", arm=arm, file="f", y=m + rng.normal())
+                     for i in range(n)]
+    return pd.DataFrame(rows)
+
+
+def test_within_day_matches_a_linear_model():
+    e = _arms(np.random.default_rng(0), [(3, 2), (1, 4), (2, 0)])
+    r = GS.arm_statistics(e)[1].iloc[0]
+    u = e[e["date"] != "d2"]                                    # the day without sham gels cannot help
+    X = np.c_[u["arm"] == GS.TREATED, u["date"] == "d0", u["date"] == "d1"].astype(float)
+    b, rss, *_ = np.linalg.lstsq(X, u["y"], rcond=None)
+    se = np.sqrt(rss[0] / (len(u) - 3) * np.linalg.inv(X.T @ X)[0, 0])
+    assert r["within_day_difference"] == pytest.approx(b[0])
+    assert r["p_within_day"] == pytest.approx(2 * stats.t.sf(abs(b[0] / se), len(u) - 3))
+    assert (r["within_day_n_a"], r["within_day_n_b"]) == (4, 6) and r["shared_dates"] == 2 and r["n_dates"] == 3
+
+
+def test_within_day_comparison_survives_drift():
+    rng = np.random.default_rng(1)
+    welch, day = [], []
+    for _ in range(300):
+        r = GS.arm_statistics(_arms(rng, [(5, 1), (1, 5), (4, 1), (1, 4)]))[1].iloc[0]
+        welch.append(r["p_welch"] < 0.05)
+        day.append(r["p_within_day"] < 0.05)
+    assert np.mean(welch) > 0.09 and np.mean(day) < 0.09
+
+
+def test_arms_on_different_days_cannot_be_compared():
+    r = GS.arm_statistics(_arms(np.random.default_rng(2), [(4, 0), (0, 4)]))[1].iloc[0]
+    assert np.isnan(r["p_within_day"]) and "share no imaging day" in r["caution"]
+    r = GS.arm_statistics(_arms(np.random.default_rng(2), [(4, 4)]))[1].iloc[0]
+    assert r["caution"] == "" and np.isnan(r["p_within_day"])   # one day: Welch is enough
+
+
+def test_correction_covers_all_eight_metrics():
+    rng = np.random.default_rng(2)
+    pf = pd.concat([_null_gels(rng, 6), _null_gels(rng, 6, arms=("After sham",), dates=("110226",))
+                    .assign(sample=lambda d: d["sample"] + "s", file=lambda d: d["file"] + "s")])
+    for m, _ in GS.KEY_METRICS:
+        pf[m + "_mean"] = rng.uniform(.2, .6, len(pf))
+    _, st, cp = GS.run_tables(pf)
+    for t, p in ((st[st["arm"] == GS.TREATED], "p_ttest_vs0"), (cp, "p_welch")):
+        t = t[t["role"] == "main"]
+        assert t["metric"].nunique() == len(t) == 8             # one main row per metric
+        assert t[p + "_holm_all_metrics"].tolist() == pytest.approx(GS.holm(t[p].to_numpy()).tolist())
+    log = cp[cp["change"].str.startswith("log")].iloc[0]
+    assert log["difference_as_pct"] == pytest.approx(100 * np.expm1(log["difference"]))
+
+
+def test_gel_exposed_at_two_settings_is_not_assigned_to_one():
+    base = dict(date="110226", sample="s1", _tiles_csv="t.csv", order_S=0.3)
+    ft = pd.DataFrame([dict(base, file="b", condition="Before AMF", amf_freq_hz=np.nan),
+                       dict(base, file="a1", condition="After AMF", amf_freq_hz=250.0),
+                       dict(base, file="a2", condition="After AMF", amf_freq_hz=500.0)])
+    assert np.isnan(CR.sample_changes(ft, ["order_S"])["amf_freq_hz"].iloc[0])
+
+
+def _tiles(rng, gels, slices=8, n_tiles=16, dates=("110226",)):
+    """Tile tables where the two metrics are unrelated, but tiles of one image and images of one
+    stack look alike (a smooth pattern across the field that persists through depth)."""
+    rows = []
+    for d in dates:
+        for g in range(gels):
+            for cond in ("Before AMF", "After AMF"):
+                base = rng.normal(0, 1, (2, n_tiles))
+                for z in range(slices):
+                    v = .9 * base + .44 * rng.normal(0, 1, (2, n_tiles))
+                    for t in range(n_tiles):
+                        rows.append(dict(file=f"{d}_{g}{cond[0]}", sample=f"{d}_{g}", date=d, condition=cond,
+                                         arm="NC + AMF", _tiles_csv="t.csv", t_index=0, z_index=z, z_um=z * .5,
+                                         tile_row=t, tile_col=0, area_frac_pct=v[0, t], order_S=v[1, t]))
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("level,gels", [("tiles", 4), ("files", 8), ("depth", 5)])
+def test_false_alarm_rate_of_the_correlation_search(level, gels):
+    """Unrelated metrics must not come out 'unlikely to be chance' in much more than 5 % of runs."""
+    rng = np.random.default_rng(3)
+    hits = 0
+    for _ in range(40):
+        t, _ = CR.run(level, _tiles(rng, gels), ["area_frac_pct", "order_S"], hide_linked=False)
+        hits += bool(len(t) and (t["q"] < 0.05).any())
+    assert hits <= 4
+    assert t["unit_of_n"].eq("gels").all()
+
+
+def test_too_few_gels_cannot_reach_significance():
+    """With 4 gels a perfect ranking is not enough: the smallest possible p is above 0.05."""
+    rng = np.random.default_rng(4)
+    rows = []
+    for i, f in enumerate([250, 500, 750, 1000]):
+        for cond, v in (("Before AMF", 0.0), ("After AMF", float(i))):
+            for t in range(9):
+                rows.append(dict(file=f"f{i}{cond[0]}", sample=f"s{i}", date="110226", condition=cond,
+                                 arm="NC + AMF", _tiles_csv="t.csv", amf_freq_hz=f if cond != "Before AMF" else np.nan,
+                                 t_index=0, z_index=0, z_um=0.0, tile_row=t, tile_col=0,
+                                 area_frac_pct=v + rng.normal(0, .01), order_S=rng.normal(0, 1)))
+    t, _ = CR.run("settings", pd.DataFrame(rows), ["area_frac_pct", "order_S"])
+    top = t[t["y"] == "d_area_frac_pct"].iloc[0]
+    assert top["rho"] == pytest.approx(1.0) and top["p"] > 0.05 and top["p_min"] > 0.05
+    assert "too few gels" in CR.headline(t)[0]
+
+
+def test_no_test_is_run_on_values_that_do_not_vary():
+    """Gels holding the same number (a duplicated file, a constant metric) gave p = 1e-46 out of
+    floating-point noise. Such a group now gets no p-value at all."""
+    a, b = np.full(3, 0.2), np.full(3, 0.1)
+    near = a.copy()
+    near[0] += 1e-12
+    for x in (a, near):
+        c = GS.compare(x, b)
+        assert np.isnan(c["p_welch"]) and np.isnan(c["diff_ci95_low"])
+        assert c["difference"] == pytest.approx(0.1)          # the difference itself is still reported
+        assert np.isnan(GS.summarize(x)["p_ttest_vs0"])
+    real = GS.compare(np.array([.30, .20, .25]), np.array([.10, .12, .09]))
+    assert real["p_welch"] < 0.05                             # ordinary data is unaffected
+
+    def wd(vals):
+        e = pd.DataFrame([dict(date=f"d{d}", sample=f"{d}{arm}{i}", _src="", arm=arm, file="f", y=v)
+                          for d, row in enumerate(vals) for arm, vs in row.items() for i, v in enumerate(vs)])
+        g = GS.per_gel(e)
+        return GS.within_day(g[g["arm"] == GS.TREATED], g[g["arm"] == GS.SHAM])
+    flat = wd([{GS.TREATED: [0.2], GS.SHAM: [0.1]}] * 3)
+    assert np.isnan(flat["p_within_day"]) and flat["within_day_difference"] == pytest.approx(0.1)
+    rng = np.random.default_rng(0)
+    spread = wd([{GS.TREATED: list(.2 + rng.normal(0, .05, 2)), GS.SHAM: list(.1 + rng.normal(0, .05, 2))}
+                 for _ in range(3)])
+    assert spread["p_within_day"] < 0.05
