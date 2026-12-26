@@ -71,7 +71,6 @@ def test_statistics_match_scipy():
     assert t["p_ttest_vs0"] == pytest.approx(stats.ttest_1samp(v, 0).pvalue)
     h = stats.t.ppf(0.975, 3) * v.std(ddof=1) / 2
     assert t["ci95_low"] == pytest.approx(v.mean() - h)
-    comp = comp[comp["dates"] == "all"]
     c = comp.set_index("comparison").loc["field effect (NC + AMF vs sham)"]
     s = np.array([0.01, 0.02, 0.0])
     assert c["p_welch"] == pytest.approx(stats.ttest_ind(v, s, equal_var=False).pvalue)

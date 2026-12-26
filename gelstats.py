@@ -26,13 +26,17 @@ files of one gel in the same arm are averaged first. Per arm: mean, SD, 95 % CI,
 change against 0 (one-sample t-test = paired t-test of before vs after, and Wilcoxon signed-rank).
 Between arms (treated vs its sham, NC + AMF vs AMF only): Welch's t-test, Mann-Whitney U, Hedges' g
 with an approximate 95 % CI. p-values are Holm-adjusted within each metric (over the comparisons),
-and the 'statistics' sheet also carries p_holm_all_metrics: the same correction over every metric of
-that arm, for the case where no metric was chosen in advance (with 8 metrics, one of them reaches
+and the columns ending in _holm_all_metrics carry the same correction over every metric of that arm
+or comparison, for the case where no metric was chosen in advance (with 8 metrics, one of them reaches
 p < 0.05 by chance in about a quarter of all runs).
 
-Day-to-day drift: a comparison of arms that were imaged on different days cannot tell the field
-effect from the drift between those days. The sheets mark this in 'shared_dates' / 'caution', and
-same_day_only repeats the comparison with the dates both arms share.
+Role: the rows marked 'main' (log ratio for sizes and densities, absolute change for S and coherency)
+are the ones to report; the % change rows are kept for reference and corrected separately.
+
+Day-to-day drift: if the arms are not spread evenly over the imaging days, drift between days looks
+like a field effect. With gels from several days within_day() therefore compares the arms inside each
+day (linear model: arm + day), in the columns within_day_... and p_within_day; days with only one of
+the arms say nothing about the field and are left out. 'shared_dates' counts the days both arms have.
 For the p-value of the field effect use the comparison NC + AMF vs sham, not the control-corrected
 values against 0 (the correction does not carry the uncertainty of the control mean).
 """
@@ -334,12 +338,38 @@ def holm(p):
     return out
 
 
+def within_day(ga, gb):
+    """Arm a minus arm b inside each imaging day: least squares with arm and day effects, using the days that
+    have both arms. ga, gb: rows of per_gel(). Equal variances are assumed (too few gels per day for more)."""
+    from scipy import stats
+    out = dict(within_day_difference=np.nan, within_day_ci95_low=np.nan, within_day_ci95_high=np.nan,
+               within_day_n_a=0, within_day_n_b=0, p_within_day=np.nan)
+    d = pd.concat([ga.assign(_x=1.0), gb.assign(_x=0.0)])
+    d = d[d["date"].astype(str).isin(_days(ga) & _days(gb))]
+    if d.empty:
+        return out
+    day = d["date"].astype(str)
+    x = (d["_x"] - d["_x"].groupby(day).transform("mean")).to_numpy(float)
+    y = (d["value"] - d["value"].groupby(day).transform("mean")).to_numpy(float)
+    sxx = float(x @ x)
+    b = float(x @ y) / sxx
+    out.update(within_day_difference=b, within_day_n_a=int(d["_x"].sum()), within_day_n_b=int((1 - d["_x"]).sum()))
+    df = len(d) - day.nunique() - 1
+    s2 = float(((y - b * x) ** 2).sum()) / df if df > 0 else 0.0
+    if s2 > 0:
+        se = math.sqrt(s2 / sxx)
+        h = _tcrit(df) * se
+        out.update(within_day_ci95_low=b - h, within_day_ci95_high=b + h,
+                   p_within_day=float(2 * stats.t.sf(abs(b / se), df)))
+    return out
+
+
 def caution(n, shared_dates=None, n_days=None):
     out = [f"fewer than {MIN_GELS} gels: p-values are not reliable"] if n < MIN_GELS else []
     if shared_dates == 0:
         out.append("the groups share no imaging day: a difference between days cannot be told from the field effect")
     elif shared_dates is not None and n_days and shared_dates < n_days:
-        out.append(f"the groups share only {shared_dates} of {n_days} imaging days")
+        out.append(f"the groups share only {shared_dates} of {n_days} imaging days: use the within-day comparison")
     return "; ".join(out)
 
 
@@ -348,8 +378,8 @@ def _days(g):
 
 
 def arm_statistics(exp, value="y", by=()):
-    """Per-arm summaries and between-arm comparisons, gels as replicates. A comparison is repeated over the
-    dates both arms share ('dates' column) when they do not share them all.
+    """Per-arm summaries and between-arm comparisons, gels as replicates. With gels from several
+    days a comparison also gets its within-day version (within_day).
     by: extra grouping columns (e.g. ['amf_freq_hz']); comparisons are made within each group, and a
     sham arm (which has no AMF settings) is compared with every group of its treated arm.
     Returns (summary DataFrame, comparisons DataFrame)."""
@@ -381,17 +411,13 @@ def arm_statistics(exp, value="y", by=()):
                 continue
             both = _days(ga) & _days(gb)
             n_days = len(_days(ga) | _days(gb))
-            crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm, dates="all",
-                              **compare(ga["value"], gb["value"]), shared_dates=len(both),
+            crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm,
+                              **compare(ga["value"], gb["value"]), n_dates=n_days, shared_dates=len(both),
+                              **(within_day(ga, gb) if n_days > 1 else within_day(ga[:0], gb[:0])),
                               caution=caution(min(len(ga), len(gb)), len(both), n_days)))
-            if both and len(both) < n_days:          # same days only: free of the drift between days
-                sa, sb = ga[ga["date"].astype(str).isin(both)], gb[gb["date"].astype(str).isin(both)]
-                crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm, dates="shared days only",
-                                  **compare(sa["value"], sb["value"]), shared_dates=len(both),
-                                  caution=caution(min(len(sa), len(sb)))))
     summ, comp = pd.DataFrame(srows), pd.DataFrame(crows)
     if len(comp):
-        for c in ("p_welch", "p_mannwhitney"):
+        for c in ("p_welch", "p_mannwhitney", "p_within_day"):
             comp[c + "_holm"] = holm(comp[c].to_numpy(float))
     return summ, comp
 
@@ -442,8 +468,10 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
             for pairs, sub in subsets:
                 s, c = arm_statistics(sub, "y")
                 if len(s) and kind == "logratio":        # same numbers as a % change of the typical gel
-                    for col in ("mean", "ci95_low", "ci95_high"):
-                        s.insert(s.columns.get_loc(col) + 1, col + "_as_pct", s[col].map(pct_of_log))
+                    _add_pct(s, ("mean", "ci95_low", "ci95_high"))
+                if len(c) and kind == "logratio":
+                    _add_pct(c, ("difference", "diff_ci95_low", "diff_ci95_high", "within_day_difference",
+                                 "within_day_ci95_low", "within_day_ci95_high"))
                 if len(s) and status.ne("").any():
                     other = per_gel(sub[status[sub.index].eq(DIFFERENT_FIELD)], "y")["arm"].value_counts()
                     s.insert(s.columns.get_loc("n_gels") + 1, "n_gels_different_field",
@@ -452,6 +480,7 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
                     if len(df_):
                         df_.insert(0, "pairs", pairs)
                         df_.insert(0, "change", CHANGE_NAME[kind])
+                        df_.insert(0, "role", "reference" if len(kinds) > 1 and kind == "pct" else "main")
                         df_.insert(0, "metric", label)
                         out.append(df_)
     if notes is not None:
@@ -459,9 +488,8 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
     for out in (stats_rows, comp_rows):                  # correction over every metric of an arm / comparison
         for df_ in out:
             key = ["arm"] if "arm" in df_ else ["group_a", "group_b"]
-            df_["_k"] = df_["pairs"] + "|" + df_["change"] + "|" + df_[key].astype(str).agg("|".join, axis=1) \
-                + ("|" + df_["dates"] if "dates" in df_ else "")
-    for out, cols in ((stats_rows, ["p_ttest_vs0", "p_wilcoxon_vs0"]), (comp_rows, ["p_welch", "p_mannwhitney"])):
+            df_["_k"] = df_["pairs"] + "|" + df_["role"] + "|" + df_[key].astype(str).agg("|".join, axis=1)
+    for out, cols in ((stats_rows, ["p_ttest_vs0", "p_wilcoxon_vs0"]), (comp_rows, ["p_welch", "p_mannwhitney", "p_within_day"])):
         if out:
             all_ = pd.concat(out, ignore_index=True)
             for c in cols:
@@ -487,6 +515,11 @@ CHANGE_NAME = {"pct": "% of before", "diff": "after − before", "logratio": "lo
 def pct_of_log(v):
     """A log ratio (or its CI bound) as the % change of the typical gel: 0.26 -> +30 %."""
     return float(np.expm1(v) * 100) if np.isfinite(v) else np.nan
+
+
+def _add_pct(df, cols):
+    for col in cols:
+        df.insert(df.columns.get_loc(col) + 1, col + "_as_pct", df[col].map(pct_of_log))
 
 
 def fmt_p(p):

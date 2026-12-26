@@ -196,7 +196,7 @@ def sample_changes(ft, features, change=None):
             r["d_" + f] = float(a[f].mean() - b[f].mean())
         for k in setcols:
             v = a[k].dropna()
-            r[k] = float(v.iloc[0]) if len(v) else np.nan
+            r[k] = float(v.iloc[0]) if v.nunique() == 1 else np.nan   # exposed at several settings: not usable
         rows.append(r)
     ch = pd.DataFrame(rows)
     if change is not None and len(change) and len(ch):

@@ -2,6 +2,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from scipy import stats
 
 import collagen_core as core
 import gelstats as GS
@@ -158,31 +159,67 @@ def test_log_ratio_is_unbiased_where_percent_change_is_not():
     assert abs(GS.pct_of_log(np.mean(log))) < np.mean(pct) / 3
 
 
-def test_day_to_day_drift_is_flagged():
+def _arms(rng, design, drift=1.0):
+    """per-pair table with day-to-day drift and no field effect; design: (AMF gels, sham gels) of each day."""
+    rows = []
+    for d, ns in enumerate(design):
+        m = rng.normal(0, drift)
+        for arm, n in zip((GS.TREATED, GS.SHAM), ns):
+            rows += [dict(date=f"d{d}", sample=f"{d}{arm}{i}", _src="", arm=arm, file="f", y=m + rng.normal())
+                     for i in range(n)]
+    return pd.DataFrame(rows)
+
+
+def test_within_day_matches_a_linear_model():
+    e = _arms(np.random.default_rng(0), [(3, 2), (1, 4), (2, 0)])
+    r = GS.arm_statistics(e)[1].iloc[0]
+    u = e[e["date"] != "d2"]                                    # the day without sham gels cannot help
+    X = np.c_[u["arm"] == GS.TREATED, u["date"] == "d0", u["date"] == "d1"].astype(float)
+    b, rss, *_ = np.linalg.lstsq(X, u["y"], rcond=None)
+    se = np.sqrt(rss[0] / (len(u) - 3) * np.linalg.inv(X.T @ X)[0, 0])
+    assert r["within_day_difference"] == pytest.approx(b[0])
+    assert r["p_within_day"] == pytest.approx(2 * stats.t.sf(abs(b[0] / se), len(u) - 3))
+    assert (r["within_day_n_a"], r["within_day_n_b"]) == (4, 6) and r["shared_dates"] == 2 and r["n_dates"] == 3
+
+
+def test_within_day_comparison_survives_drift():
     rng = np.random.default_rng(1)
-    pf = pd.concat([_null_gels(rng, 4, arms=("After AMF",), dates=("110226", "110326")),
-                    _null_gels(rng, 4, arms=("After sham",), dates=("110326", "110426"))])
-    _, _, cp = GS.run_tables(pf, metrics=[("area_frac_pct", "density")])
-    c = cp[cp["comparison"].str.startswith("field effect")]
-    assert set(c["dates"]) == {"all", "shared days only"}
-    assert (c[c["dates"] == "all"]["shared_dates"] == 1).all()
-    assert c[c["dates"] == "all"]["caution"].str.contains("share only 1 of 3").all()
-    assert (c[c["dates"] == "shared days only"]["n_a"] == 4).all()
-
-    same = _null_gels(rng, 4, arms=("After AMF", "After sham"), dates=("110226",))
-    _, _, cp2 = GS.run_tables(same, metrics=[("area_frac_pct", "density")])
-    assert set(cp2["dates"]) == {"all"} and (cp2["caution"] == "").all()
+    welch, day = [], []
+    for _ in range(300):
+        r = GS.arm_statistics(_arms(rng, [(5, 1), (1, 5), (4, 1), (1, 4)]))[1].iloc[0]
+        welch.append(r["p_welch"] < 0.05)
+        day.append(r["p_within_day"] < 0.05)
+    assert np.mean(welch) > 0.09 and np.mean(day) < 0.09
 
 
-def test_correction_over_all_metrics():
+def test_arms_on_different_days_cannot_be_compared():
+    r = GS.arm_statistics(_arms(np.random.default_rng(2), [(4, 0), (0, 4)]))[1].iloc[0]
+    assert np.isnan(r["p_within_day"]) and "share no imaging day" in r["caution"]
+    r = GS.arm_statistics(_arms(np.random.default_rng(2), [(4, 4)]))[1].iloc[0]
+    assert r["caution"] == "" and np.isnan(r["p_within_day"])   # one day: Welch is enough
+
+
+def test_correction_covers_all_eight_metrics():
     rng = np.random.default_rng(2)
-    pf = _null_gels(rng, 6)
-    for m in ("order_S", "pore_lt_mean_um", "fiber_lt_mean_um"):
+    pf = pd.concat([_null_gels(rng, 6), _null_gels(rng, 6, arms=("After sham",), dates=("110226",))
+                    .assign(sample=lambda d: d["sample"] + "s", file=lambda d: d["file"] + "s")])
+    for m, _ in GS.KEY_METRICS:
         pf[m + "_mean"] = rng.uniform(.2, .6, len(pf))
-    _, st, _ = GS.run_tables(pf, metrics=GS.KEY_METRICS[:4])
-    assert (st["p_ttest_vs0_holm_all_metrics"] >= st["p_ttest_vs0"] - 1e-12).all()
-    one = st[(st["arm"] == GS.TREATED) & (st["change"] == "% of before")]
-    assert one["p_ttest_vs0_holm_all_metrics"].nunique() > 1 or len(one) == 1
+    _, st, cp = GS.run_tables(pf)
+    for t, p in ((st[st["arm"] == GS.TREATED], "p_ttest_vs0"), (cp, "p_welch")):
+        t = t[t["role"] == "main"]
+        assert t["metric"].nunique() == len(t) == 8             # one main row per metric
+        assert t[p + "_holm_all_metrics"].tolist() == pytest.approx(GS.holm(t[p].to_numpy()).tolist())
+    log = cp[cp["change"].str.startswith("log")].iloc[0]
+    assert log["difference_as_pct"] == pytest.approx(100 * np.expm1(log["difference"]))
+
+
+def test_gel_exposed_at_two_settings_is_not_assigned_to_one():
+    base = dict(date="110226", sample="s1", _tiles_csv="t.csv", order_S=0.3)
+    ft = pd.DataFrame([dict(base, file="b", condition="Before AMF", amf_freq_hz=np.nan),
+                       dict(base, file="a1", condition="After AMF", amf_freq_hz=250.0),
+                       dict(base, file="a2", condition="After AMF", amf_freq_hz=500.0)])
+    assert np.isnan(CR.sample_changes(ft, ["order_S"])["amf_freq_hz"].iloc[0])
 
 
 def _tiles(rng, gels, slices=8, n_tiles=16, dates=("110226",)):

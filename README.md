@@ -119,10 +119,9 @@ the log ratio back as the % change of the typical gel (`mean_as_pct`).
 
 The sheets also say how far each number can be trusted: `registration_status` and `imaging_settings_differ` for every pair,
 separate statistics for the pairs that show the same place in the gel (`pairs` column), and a `caution` for groups of fewer
-than 4 gels. A comparison between arms imaged on different days cannot tell the field effect from the drift between those
-days: `shared_dates` counts the days both arms share and the comparison is repeated for those days alone (`dates` column).
-Besides the Holm correction within a metric, `p_holm_all_metrics` corrects over all metrics of a group, for when no metric
-was chosen in advance. Alignment S and coherency are given as absolute changes too.
+than 4 gels. If the arms are not spread evenly over the imaging days, drift between days looks like a field effect, so with
+gels from several days the arms are also compared inside each day (`p_within_day`). Besides the Holm correction within a
+metric, the `_holm_all_metrics` columns correct over all metrics of a group, for when no metric was chosen in advance. Alignment S and coherency are given as absolute changes too.
 
 ### Registration and local change maps (new)
 
