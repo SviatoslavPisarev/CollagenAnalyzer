@@ -5,6 +5,7 @@ import pytest
 
 import collagen_core as core
 import gelstats as GS
+from ml import correlate as CR
 from ml import planner as PL
 
 
@@ -126,3 +127,105 @@ def test_loo_does_not_use_the_held_out_point():
     y2 = y.copy()
     y2[0] += 50                                                           # changes only the held-out value
     assert PL.Model(sp, X, y).loo()[0][0] == pytest.approx(PL.Model(sp, X, y2).loo()[0][0])
+
+
+# ---------------------------------------------------------------- how often a method cries wolf
+def _null_gels(rng, n, cv=0.3, arms=("After AMF",), dates=("110226",)):
+    """Gels where nothing happens: before and after differ only by the spread between fields of view."""
+    rows, i = [], 0
+    for arm in arms:
+        for d in dates:
+            for _ in range(n):
+                i += 1
+                b, a = np.exp(rng.normal(0, np.log(1 + cv ** 2) ** .5, 2))
+                k = dict(date=d, sample=f"{d}_{i}", _src="A", nc_conc_nM=0.5, qc_status="ok",
+                         registration_status="registered", imaging_settings_differ="")
+                rows.append(dict(k, file=f"{d}_{i}_b", condition="Before AMF", area_frac_pct_mean=10 * b))
+                rows.append(dict(k, file=f"{d}_{i}_a", condition=arm, area_frac_pct_mean=10 * a))
+    return pd.DataFrame(rows)
+
+
+def test_log_ratio_is_unbiased_where_percent_change_is_not():
+    """The mean % change of gels that did not change is positive; the log ratio is not."""
+    rng = np.random.default_rng(0)
+    pct, log = [], []
+    for _ in range(300):
+        pf = _null_gels(rng, 8, cv=0.3)
+        pct.append(GS.pair_changes(pf, "area_frac_pct", change="pct")[0]["y"].mean())
+        log.append(GS.pair_changes(pf, "area_frac_pct", change="logratio")[0]["y"].mean())
+    assert np.mean(pct) > 5                                   # ~ +9 % out of nothing
+    assert abs(np.mean(log)) < 0.03                           # log ratio: centred on no change
+    assert abs(GS.pct_of_log(np.mean(log))) < np.mean(pct) / 3
+
+
+def test_day_to_day_drift_is_flagged():
+    rng = np.random.default_rng(1)
+    pf = pd.concat([_null_gels(rng, 4, arms=("After AMF",), dates=("110226", "110326")),
+                    _null_gels(rng, 4, arms=("After sham",), dates=("110326", "110426"))])
+    _, _, cp = GS.run_tables(pf, metrics=[("area_frac_pct", "density")])
+    c = cp[cp["comparison"].str.startswith("field effect")]
+    assert set(c["dates"]) == {"all", "shared days only"}
+    assert (c[c["dates"] == "all"]["shared_dates"] == 1).all()
+    assert c[c["dates"] == "all"]["caution"].str.contains("share only 1 of 3").all()
+    assert (c[c["dates"] == "shared days only"]["n_a"] == 4).all()
+
+    same = _null_gels(rng, 4, arms=("After AMF", "After sham"), dates=("110226",))
+    _, _, cp2 = GS.run_tables(same, metrics=[("area_frac_pct", "density")])
+    assert set(cp2["dates"]) == {"all"} and (cp2["caution"] == "").all()
+
+
+def test_correction_over_all_metrics():
+    rng = np.random.default_rng(2)
+    pf = _null_gels(rng, 6)
+    for m in ("order_S", "pore_lt_mean_um", "fiber_lt_mean_um"):
+        pf[m + "_mean"] = rng.uniform(.2, .6, len(pf))
+    _, st, _ = GS.run_tables(pf, metrics=GS.KEY_METRICS[:4])
+    assert (st["p_ttest_vs0_holm_all_metrics"] >= st["p_ttest_vs0"] - 1e-12).all()
+    one = st[(st["arm"] == GS.TREATED) & (st["change"] == "% of before")]
+    assert one["p_ttest_vs0_holm_all_metrics"].nunique() > 1 or len(one) == 1
+
+
+def _tiles(rng, gels, slices=8, n_tiles=16, dates=("110226",)):
+    """Tile tables where the two metrics are unrelated, but tiles of one image and images of one
+    stack look alike (a smooth pattern across the field that persists through depth)."""
+    rows = []
+    for d in dates:
+        for g in range(gels):
+            for cond in ("Before AMF", "After AMF"):
+                base = rng.normal(0, 1, (2, n_tiles))
+                for z in range(slices):
+                    v = .9 * base + .44 * rng.normal(0, 1, (2, n_tiles))
+                    for t in range(n_tiles):
+                        rows.append(dict(file=f"{d}_{g}{cond[0]}", sample=f"{d}_{g}", date=d, condition=cond,
+                                         arm="NC + AMF", _tiles_csv="t.csv", t_index=0, z_index=z, z_um=z * .5,
+                                         tile_row=t, tile_col=0, area_frac_pct=v[0, t], order_S=v[1, t]))
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("level,gels", [("tiles", 4), ("files", 8), ("depth", 5)])
+def test_false_alarm_rate_of_the_correlation_search(level, gels):
+    """Unrelated metrics must not come out 'unlikely to be chance' in much more than 5 % of runs."""
+    rng = np.random.default_rng(3)
+    hits = 0
+    for _ in range(40):
+        t, _ = CR.run(level, _tiles(rng, gels), ["area_frac_pct", "order_S"], hide_linked=False)
+        hits += bool(len(t) and (t["q"] < 0.05).any())
+    assert hits <= 4
+    assert t["unit_of_n"].eq("gels").all()
+
+
+def test_too_few_gels_cannot_reach_significance():
+    """With 4 gels a perfect ranking is not enough: the smallest possible p is above 0.05."""
+    rng = np.random.default_rng(4)
+    rows = []
+    for i, f in enumerate([250, 500, 750, 1000]):
+        for cond, v in (("Before AMF", 0.0), ("After AMF", float(i))):
+            for t in range(9):
+                rows.append(dict(file=f"f{i}{cond[0]}", sample=f"s{i}", date="110226", condition=cond,
+                                 arm="NC + AMF", _tiles_csv="t.csv", amf_freq_hz=f if cond != "Before AMF" else np.nan,
+                                 t_index=0, z_index=0, z_um=0.0, tile_row=t, tile_col=0,
+                                 area_frac_pct=v + rng.normal(0, .01), order_S=rng.normal(0, 1)))
+    t, _ = CR.run("settings", pd.DataFrame(rows), ["area_frac_pct", "order_S"])
+    top = t[t["y"] == "d_area_frac_pct"].iloc[0]
+    assert top["rho"] == pytest.approx(1.0) and top["p"] > 0.05 and top["p_min"] > 0.05
+    assert "too few gels" in CR.headline(t)[0]

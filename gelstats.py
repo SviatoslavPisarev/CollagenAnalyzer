@@ -15,11 +15,24 @@ change, so drift from drying, handling and re-imaging is not counted as remodeli
 arm: NC + AMF -> sham (NC, no field); AMF only -> sham, no NC (else sham with NCs). Shams of the same
 date are used; if there are none, all shams in the data (marked in control_match).
 
+Ratio metrics (RATIO_METRICS: density, pore and fiber size, length) are compared as log ratios
+log(after / before): the % change of a ratio is skewed, so its mean is biased upwards (with a
+field-to-field spread of 30 % a gel that did not change averages +9 %). The log ratio is symmetric,
+and its mean is reported back as a % change of the typical gel (geometric mean). The plain % change
+stays in the 'changes' sheet, which lists one gel per row.
+
 Statistics treat each gel as one replicate (images of one stack are not independent): several After
 files of one gel in the same arm are averaged first. Per arm: mean, SD, 95 % CI, paired test of the
 change against 0 (one-sample t-test = paired t-test of before vs after, and Wilcoxon signed-rank).
 Between arms (treated vs its sham, NC + AMF vs AMF only): Welch's t-test, Mann-Whitney U, Hedges' g
-with an approximate 95 % CI; p-values are Holm-adjusted within each metric.
+with an approximate 95 % CI. p-values are Holm-adjusted within each metric (over the comparisons),
+and the 'statistics' sheet also carries p_holm_all_metrics: the same correction over every metric of
+that arm, for the case where no metric was chosen in advance (with 8 metrics, one of them reaches
+p < 0.05 by chance in about a quarter of all runs).
+
+Day-to-day drift: a comparison of arms that were imaged on different days cannot tell the field
+effect from the drift between those days. The sheets mark this in 'shared_dates' / 'caution', and
+same_day_only repeats the comparison with the dates both arms share.
 For the p-value of the field effect use the comparison NC + AMF vs sham, not the control-corrected
 values against 0 (the correction does not carry the uncertainty of the control mean).
 """
@@ -55,6 +68,8 @@ KEY_METRICS = [("area_frac_pct", "fiber area fraction (%)"),
                ("tile_cv", "tile CV")]
 
 
+RATIO_METRICS = {"area_frac_pct", "length_density_um_per_um2", "pore_lt_mean_um", "fiber_lt_mean_um",
+                 "fiber_len_mean_um", "tile_cv"}        # positive sizes: compared as log ratios
 ABS_METRICS = {"order_S", "coherency"}     # 0..1 scores: a % change is unstable when the start value is small
 MIN_GELS = 4                               # below this, p-values are marked as not reliable
 DIFFERENT_FIELD = "different field?"       # registration status (changemap.py)
@@ -122,7 +137,8 @@ def assign_arms(pf):
 def pair_changes(pf, metric, change="pct", exclude_qc=True, value_col=None):
     """One row per After file paired with its sample's Before file(s).
     pf: per-file rows (columns date, sample, file, condition, [nc_conc_nM, qc_status, _src], value column).
-    value_col defaults to metric + '_mean' (the 'per file' sheet). change: 'pct' or 'diff'.
+    value_col defaults to metric + '_mean' (the 'per file' sheet).
+    change: 'pct' (100 (a - b) / b), 'diff' (a - b) or 'logratio' (log(a / b), see the module notes).
     Returns (DataFrame, notes). Columns: file, date, sample, _src, arm, before, after, y, before_files,
     plus every other column of the After file's row."""
     col = value_col or metric + "_mean"
@@ -151,7 +167,12 @@ def pair_changes(pf, metric, change="pct", exclude_qc=True, value_col=None):
             a = pd.to_numeric(pd.Series([r[col]]), errors="coerce").iloc[0]
             if not np.isfinite(a):
                 continue
-            y = a - b0 if change == "diff" else (100 * (a - b0) / b0 if b0 else np.nan)
+            if change == "diff":
+                y = a - b0
+            elif change == "logratio":
+                y = math.log(a / b0) if b0 > 0 and a > 0 else np.nan
+            else:
+                y = 100 * (a - b0) / b0 if b0 else np.nan
             row = r.to_dict()
             row.update(before=b0, after=float(a), y=float(y), before_files=", ".join(before["file"].astype(str)))
             rows.append(row)
@@ -313,12 +334,22 @@ def holm(p):
     return out
 
 
-def caution(n):
-    return f"fewer than {MIN_GELS} gels: p-values are not reliable" if n < MIN_GELS else ""
+def caution(n, shared_dates=None, n_days=None):
+    out = [f"fewer than {MIN_GELS} gels: p-values are not reliable"] if n < MIN_GELS else []
+    if shared_dates == 0:
+        out.append("the groups share no imaging day: a difference between days cannot be told from the field effect")
+    elif shared_dates is not None and n_days and shared_dates < n_days:
+        out.append(f"the groups share only {shared_dates} of {n_days} imaging days")
+    return "; ".join(out)
+
+
+def _days(g):
+    return set(g["date"].astype(str))
 
 
 def arm_statistics(exp, value="y", by=()):
-    """Per-arm summaries and between-arm comparisons, gels as replicates.
+    """Per-arm summaries and between-arm comparisons, gels as replicates. A comparison is repeated over the
+    dates both arms share ('dates' column) when they do not share them all.
     by: extra grouping columns (e.g. ['amf_freq_hz']); comparisons are made within each group, and a
     sham arm (which has no AMF settings) is compared with every group of its treated arm.
     Returns (summary DataFrame, comparisons DataFrame)."""
@@ -348,8 +379,16 @@ def arm_statistics(exp, value="y", by=()):
             ga, gb = sel(a_arm, grp), sel(b_arm, grp)
             if ga.empty or gb.empty:
                 continue
-            crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm,
-                              **compare(ga["value"], gb["value"]), caution=caution(min(len(ga), len(gb)))))
+            both = _days(ga) & _days(gb)
+            n_days = len(_days(ga) | _days(gb))
+            crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm, dates="all",
+                              **compare(ga["value"], gb["value"]), shared_dates=len(both),
+                              caution=caution(min(len(ga), len(gb)), len(both), n_days)))
+            if both and len(both) < n_days:          # same days only: free of the drift between days
+                sa, sb = ga[ga["date"].astype(str).isin(both)], gb[gb["date"].astype(str).isin(both)]
+                crows.append(dict(**gl, comparison=what, group_a=a_arm, group_b=b_arm, dates="shared days only",
+                                  **compare(sa["value"], sb["value"]), shared_dates=len(both),
+                                  caution=caution(min(len(sa), len(sb)))))
     summ, comp = pd.DataFrame(srows), pd.DataFrame(crows)
     if len(comp):
         for c in ("p_welch", "p_mannwhitney"):
@@ -373,7 +412,10 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
     several = "_src" in pf and pf["_src"].astype(str).nunique() > 1
     bases, frames, stats_rows, comp_rows, seen_notes = [], [], [], [], []
     for m, label in metrics:
-        for kind in [change] + (["diff"] if change == "pct" and m in ABS_METRICS else []):
+        kinds = [change]
+        if change == "pct":
+            kinds += ["diff"] if m in ABS_METRICS else ["logratio"] if m in RATIO_METRICS else []
+        for kind in kinds:
             exp, nt = pair_changes(pf, m, change=kind, exclude_qc=exclude_qc)
             seen_notes += [n for n in nt if n not in seen_notes and not n.endswith("not in the data")]
             if exp.empty:
@@ -384,7 +426,7 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
             if several:
                 base.insert(1, "results_folder", row["_src"])
             bases.append(base.join(row[ctrl_cols]))
-            unit = "change_pct" if kind == "pct" else "change"
+            unit = {"pct": "change_pct", "diff": "change"}.get(kind, "log_ratio")
             keep = pd.DataFrame(index=row.index)
             if kind == change:
                 keep[f"{m}_before"], keep[f"{m}_after"] = row["before"], row["after"]
@@ -399,6 +441,9 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
                 subsets.append(("same field only", exp[same]))
             for pairs, sub in subsets:
                 s, c = arm_statistics(sub, "y")
+                if len(s) and kind == "logratio":        # same numbers as a % change of the typical gel
+                    for col in ("mean", "ci95_low", "ci95_high"):
+                        s.insert(s.columns.get_loc(col) + 1, col + "_as_pct", s[col].map(pct_of_log))
                 if len(s) and status.ne("").any():
                     other = per_gel(sub[status[sub.index].eq(DIFFERENT_FIELD)], "y")["arm"].value_counts()
                     s.insert(s.columns.get_loc("n_gels") + 1, "n_gels_different_field",
@@ -406,11 +451,26 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
                 for df_, out in ((s, stats_rows), (c, comp_rows)):
                     if len(df_):
                         df_.insert(0, "pairs", pairs)
-                        df_.insert(0, "change", "% of before" if kind == "pct" else "after − before")
+                        df_.insert(0, "change", CHANGE_NAME[kind])
                         df_.insert(0, "metric", label)
                         out.append(df_)
     if notes is not None:
         notes += seen_notes
+    for out in (stats_rows, comp_rows):                  # correction over every metric of an arm / comparison
+        for df_ in out:
+            key = ["arm"] if "arm" in df_ else ["group_a", "group_b"]
+            df_["_k"] = df_["pairs"] + "|" + df_["change"] + "|" + df_[key].astype(str).agg("|".join, axis=1) \
+                + ("|" + df_["dates"] if "dates" in df_ else "")
+    for out, cols in ((stats_rows, ["p_ttest_vs0", "p_wilcoxon_vs0"]), (comp_rows, ["p_welch", "p_mannwhitney"])):
+        if out:
+            all_ = pd.concat(out, ignore_index=True)
+            for c in cols:
+                adj = all_.groupby("_k")[c].transform(lambda s: pd.Series(holm(s.to_numpy(float)), index=s.index))
+                all_[c + "_holm_all_metrics"] = adj
+            i = 0
+            for k, df_ in enumerate(out):
+                out[k] = all_.iloc[i:i + len(df_)].drop(columns=["_k"]).reset_index(drop=True)
+                i += len(df_)
     if not frames:
         return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     base = pd.concat(bases)
@@ -419,6 +479,14 @@ def run_tables(pf, metrics=KEY_METRICS, change="pct", exclude_qc=True, notes=Non
     st = pd.concat(stats_rows, ignore_index=True) if stats_rows else pd.DataFrame()
     cp = pd.concat(comp_rows, ignore_index=True) if comp_rows else pd.DataFrame()
     return changes, st, cp
+
+
+CHANGE_NAME = {"pct": "% of before", "diff": "after − before", "logratio": "log ratio log(after / before)"}
+
+
+def pct_of_log(v):
+    """A log ratio (or its CI bound) as the % change of the typical gel: 0.26 -> +30 %."""
+    return float(np.expm1(v) * 100) if np.isfinite(v) else np.nan
 
 
 def fmt_p(p):

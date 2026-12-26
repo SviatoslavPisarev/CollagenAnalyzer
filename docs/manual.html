@@ -525,18 +525,21 @@ correlations.</p>
 Spearman's ρ (−1…+1: any steadily rising or falling relation) and lists the three strongest in plain words. Choose what to
 look at:</p>
 <ul>
-<li><b>Settings vs change after AMF (per sample)</b> — AMF and NC settings (frequency, time, field, concentration, …) against
-each sample's after − before change of every metric, and, once tile types are found, of each type's share. This answers
-“which setting goes with more remodeling?”. Settings must differ between at least 4 samples. Sham gels have no field
+<li><b>Settings vs change after AMF (per gel)</b> — AMF and NC settings (frequency, time, field, concentration, …) against
+each gel's after − before change of every metric, and, once tile types are found, of each type's share. This answers
+“which setting goes with more remodeling?”. Settings must differ between at least 4 gels. Sham gels have no field
 settings and are left out here.</li>
-<li><b>Metric vs metric (per file)</b> — one average per file; before and after files are coloured in the plot.</li>
-<li><b>Metric vs metric (inside images)</b> — tile by tile inside each image; the median ρ over images is ranked, and a sign
-test asks whether the images agree.</li>
-<li><b>Metric vs depth z (per z-stack)</b> — how each metric changes with depth inside each z-stack.</li>
+<li><b>Metric vs metric (per gel)</b> — one average per gel, over its Before and After files.</li>
+<li><b>Metric vs metric (inside images)</b> — tile by tile inside each image; the ρ of the images of one gel are averaged,
+and the ranked value is the mean over gels.</li>
+<li><b>Metric vs depth z (per z-stack)</b> — how each metric changes with depth inside each z-stack, averaged per gel.</li>
 </ul>
-<p>n counts independent units (samples, files, images or z-stacks), never single tiles. <b>q</b> is p corrected for testing
-many pairs (Benjamini–Hochberg): below 0.05 the relation is unlikely to be chance; with few samples even a large ρ can be
-chance, so look at n and q too. Pairs that move together because of how they are measured (fiber density ↔ pore size,
+<p><b>n counts gels</b>, never tiles, images or files: tiles of one image, images of one stack and the Before and After file
+of one gel are not independent, and counting them as separate samples makes almost anything look significant.
+<b>q</b> is p corrected for testing many pairs (Benjamini–Hochberg): below 0.05 the relation is unlikely to be chance.
+The p-values come from shuffling the gels (settings, metric vs metric) or from flipping the sign of each gel's value
+(inside images, depth), so they stay honest at the few gels these experiments have: with 4 gels the smallest p that can
+be reached is 0.083, so no correlation can be called more than a lead — the page says “too few gels to tell”. Pairs that move together because of how they are measured (fiber density ↔ pore size,
 alignment S ↔ coherency, …) are hidden by default. Click a row to plot it. A correlation is a lead to test (for example in
 the Experiment Planner), not proof of cause.</p>
 <h2 id="fibermodel" class="newpage"><a name="fibermodel"></a>17. Fiber model (trained fiber mask)</h2>
@@ -592,6 +595,18 @@ file on the computer (by its pixel values), so a stroke can never land on the wr
 <p><b>Control-corrected change.</b> <i>change − mean change of the matching sham gels</i>: NC + AMF is corrected with “sham (NC, no field)”,
 AMF only with “sham, no NC” (or the NC sham if there is none). Shams of the same date are used; if that day has none, all shams
 (column <code>control_match</code> says which). Use it for graphs and for the planner.</p>
+<p><b>Ratio metrics are compared as log ratios.</b> The mean % change of a density, size or length is biased upwards: if the
+same gel is imaged twice at spots that differ by 30 %, the average “change” is about +9 % even though nothing happened.
+<code>log(after / before)</code> has no such bias. The statistics sheet gives both, and reports the log ratio back as the
+% change of the typical gel (<code>mean_as_pct</code>, with its CI). Alignment S and coherency are not ratios: they use the
+absolute change. On <i>Change by group with statistics</i>, choose <i>Ratio change, log</i>.</p>
+<p><b>Days.</b> If the AMF gels were imaged on different days from the sham gels, the comparison cannot tell the field effect
+from the drift between those days; in a simulation where day-to-day drift was as large as gel-to-gel spread, that mistake
+turned up in about 1 run in 4. <code>shared_dates</code> counts the days both groups share, <code>caution</code> warns when
+they share none or only some, and the comparison is repeated over the shared days alone (<code>dates</code> column). Image a
+sham gel on every day you image AMF gels.</p>
+<p><b>How many metrics.</b> With 8 metrics, one of them reaches p &lt; 0.05 by chance in about a quarter of all runs. Choose
+one main metric before you look; <code>p_holm_all_metrics</code> corrects over all metrics of a group for when you did not.</p>
 <p><b>Statistics.</b> The gel is the replicate: several After files of one gel in the same group are averaged first, and slices are
 never counted as replicates. For each group: number of gels, mean, SD, 95 % confidence interval and a paired test of the change
 against 0 (t-test — the same as a paired t-test of before vs after — and the Wilcoxon signed-rank test). Between groups: difference of
@@ -612,7 +627,9 @@ field-effect and NC-effect comparisons.</p>
 note under <i>Change by group with statistics</i>). Do not test the control-corrected values against 0: the correction ignores the
 uncertainty of the sham mean.</div>
 <div class="warn">With 2–3 gels per group a test has little power, and the rank tests cannot reach p &lt; 0.05 with too few gels: the
-Wilcoxon test needs at least 6 gels, Mann–Whitney at least 4 per group. Report the mean change with its 95 % CI and the individual gels (the dots) together with p.</div>
+Wilcoxon test needs at least 6 gels, Mann–Whitney at least 4 per group. As a guide, with the gel-to-gel spread seen so far
+(SD about 0.4 on the log scale) about 8–9 gels per group are needed to detect a doubling of fiber density, and about 17 for
+a 50 % rise. Report the mean change with its 95 % CI and the individual gels (the dots) together with p.</div>
 <p>Older results (made before sham support) are fixed on loading: a file with <code>sham</code> in its name that was stored as
 “Before AMF” becomes “After sham”, and <code>noNC</code> sets the NC concentration to 0.</p>
 
