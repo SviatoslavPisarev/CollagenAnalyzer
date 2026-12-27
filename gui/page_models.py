@@ -8,10 +8,11 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt, Signal, QSettings, QStandardPaths
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHeaderView, QLabel, QMessageBox, QTableWidget,
+from PySide6.QtWidgets import (QButtonGroup, QVBoxLayout, QWidget, QComboBox, QFileDialog, QHeaderView, QLabel, QMessageBox, QTableWidget,
                                QTableWidgetItem, QAbstractItemView)
 
 from ml import qc as QC
+from .slice_labels import SlicePanel
 from .widgets import Page, Card, button, hint, banner, hbox
 from . import style
 
@@ -47,7 +48,7 @@ def default_model_path():
 class ModelsPage(Page):
     model_saved = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, params_page, parent=None):
         super().__init__("Quality check", "Teach the app what a problem file looks like. Load results of earlier "
                          "runs, mark which files had problems (drying, bubbles, blur…), train, and the model is "
                          "applied to new runs together with the built-in checks.")
@@ -62,6 +63,22 @@ class ModelsPage(Page):
             self.have_sklearn = True
         except ImportError:
             self.have_sklearn = False
+
+        # --- whole files or single slices
+        self.files_panel, self.slices = QWidget(), SlicePanel(params_page)
+        page_lay, self.lay = self.lay, QVBoxLayout(self.files_panel)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(12)
+        self.view_btns = QButtonGroup(self)
+        bs = [button("Whole files"), button("Single slices or time points")]
+        for i, b in enumerate(bs):
+            b.setObjectName("seg")
+            b.setCheckable(True)
+            self.view_btns.addButton(b, i)
+        self.view_btns.idToggled.connect(lambda i, on: on and self.show_view(i))
+        page_lay.addWidget(hbox(*bs))
+        page_lay.addWidget(self.files_panel, 1)
+        page_lay.addWidget(self.slices, 1)
 
         # --- how it works
         how = Card("How it works")
@@ -119,6 +136,12 @@ class ModelsPage(Page):
         tr.lay.addWidget(hint("Model files (.joblib) can contain program code: only use model files you made "
                               "yourself or got from someone you trust."))
         self.lay.addWidget(tr)
+        bs[1 if QSettings().value("models/view", "0") == "1" else 0].setChecked(True)
+
+    def show_view(self, i):
+        self.files_panel.setVisible(i == 0)
+        self.slices.setVisible(i == 1)
+        QSettings().setValue("models/view", str(i))
 
     # ------------------------------------------------------------------ loading
     def add_files(self):

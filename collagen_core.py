@@ -113,6 +113,7 @@ except ImportError:                      # collagen_core.py copied on its own, w
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from ml import qc as QC
 from ml import fibermodel as FM
+from ml import sliceqc as SQ
 import cloudfiles as CF
 import gelstats as GS
 import changemap as CM
@@ -2227,7 +2228,8 @@ def global_settings(P, threshold_source, run_time, single_file, detail):
             ("single_file", single_file or "", "--file: only this file was analysed"),
             ("tiles", "off" if P.no_tiles else f"{P.tile_um} µm tiles",
              "per-tile table mmddyy_tiles.csv (tiles at least 80 % inside the analysed area)")] \
-        + QC.settings_rows(P.qc_model)
+        + QC.settings_rows(P.qc_model) \
+        + SQ.settings_rows(P.bad_slices, P.slice_model, P.n_slice_labels, P.min_good_slices)
 
 
 def file_settings(d, threshold_source):
@@ -2293,7 +2295,8 @@ def _stat_sheets(pf, src_col=None):
         return []
 
 
-def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=None, stats=False, pairs=None):
+def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=None, stats=False, pairs=None,
+                      slice_quality=None):
     """Write <base>.xlsx with these sheets:
       per slice  one row per analysed image of every file: all metrics, then every setting
                  (set_... for all files, file_... for that file), then the file metadata
@@ -2301,6 +2304,8 @@ def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=No
       per file   mean and SD of every metric per file
       settings   parameter / value / description
       quality    one row per file: QC status, flags, model probability and the QC features (ml/qc.py)
+      slice quality   one row per analysed image, also the ones left out: status, reasons, your label, the
+                 slice model's probability and the features (ml/sliceqc.py)
       changes, statistics, arm comparisons   (stats=True, when there are After files) each After
                  file vs its Before file(s), control-corrected change, per-arm statistics (gelstats.py)
       registration  (when given) before/after alignment per sample (changemap.py)
@@ -2351,6 +2356,8 @@ def write_spreadsheet(base, per_df, settings_rows, quality=None, registration=No
     extra = [(n, f, (1, 1)) for n, f in (_stat_sheets(pf) if stats else []) if len(f)]
     if len(reg):
         extra.append(("registration", reg, (1, 2)))
+    if slice_quality is not None and len(slice_quality):
+        extra.append(("slice quality", slice_quality, (1, 3)))
     try:
         import openpyxl  # noqa: F401
         path = base + ".xlsx"
@@ -2511,6 +2518,17 @@ def build_parser():
     ap.add_argument("--qc-model", default=None,
                     help="trained quality-check model (.joblib, made on the app's Models page): adds the "
                          "probability that a file has a problem to the 'quality' sheet")
+    ap.add_argument("--bad-slices", choices=list(SQ.MODES), default="report",
+                    help="what to do with bad z-slices / time points: " + "; ".join(f"{k} = {v}" for k, v in SQ.MODES.items())
+                         + " (default report)")
+    ap.add_argument("--slice-model", default=None,
+                    help="trained slice model (.joblib, made on the app's Quality check page, Single slices)")
+    ap.add_argument("--slice-labels", default=None,
+                    help="JSON file {'file|t|z': 'ok' / 'dried' / 'blurred' / 'other problem'} with images labelled "
+                         "by hand; a label overrides the rules and the model (written by the app)")
+    ap.add_argument("--min-good-slices", type=float, default=SQ.MIN_GOOD,
+                    help="with --bad-slices drop: a file with a smaller share of good images is marked 'check' "
+                         "(0-1, default 0.5)")
     ap.add_argument("--cloud-wait-min", type=float, default=15,
                     help="files in iCloud Drive that are not on this computer are downloaded first; wait up to "
                          "this long for a folder's downloads before moving it to the end of the queue (default 15)")
@@ -2561,6 +2579,12 @@ def main(argv=None):
             ap.error("--fiber-cutoff must be between 0 and 1")
     if P.qc_model and not os.path.isfile(P.qc_model):
         ap.error(f"--qc-model: file not found: {P.qc_model}")
+    for opt, v in (("--slice-model", P.slice_model), ("--slice-labels", P.slice_labels)):
+        if v and not os.path.isfile(v):
+            ap.error(f"{opt}: file not found: {v}")
+    if not 0 <= P.min_good_slices <= 1:
+        ap.error("--min-good-slices must be between 0 and 1")
+    P.n_slice_labels = len(SQ.read_labels(P.slice_labels)) if P.slice_labels else 0
     if P.dpi is not None and not 30 <= P.dpi <= 1200:
         ap.error("--dpi must be between 30 and 1200")
     try:
@@ -2949,41 +2973,16 @@ def analyse_folder(P, folder, files, out, hs_given):
                     tile_rows.append(dict(file=name, t_index=t, z_index=z, **tr))
                 ah += aux["angle_hist"]; lh += aux["lt_hist"]; zsum += aux["zsum"]; nfib += aux["n"]
                 fh += aux["fib_hist"]; sh += aux["seg_hist"]
-                frame_hists.append({k: aux[k] for k in ("lt_hist", "fib_hist", "seg_hist", "angle_hist")})
+                frame_hists.append({k: aux[k] for k in ("lt_hist", "fib_hist", "seg_hist", "angle_hist", "zsum", "n")})
                 frame_hists[-1]["tz"] = (t, z)
                 PROGRESS.step(item=f"{name}  " + (f"t={t} " if d["kind"] == "t" else "") + f"z={z}")
             S, ang = pooled_orientation(zsum, nfib)
             for res in frows:                       # file-level values, then metadata columns
                 res.update(file_order_S_pooled=S, file_mean_angle_deg_pooled=ang)
                 res.update(d["meta"]); res.update(d["slice_meta"].get((res["t_index"], res["z_index"]), {}))
-            # images for the figures
-            zm = d["nz"] // 2
-            tunit = (60.0, "min") if d["times"] is not None and d["times"][-1] > 120 else (1.0, "s")
-            ttxt = lambda t: (f"t = {d['times'][t] / tunit[0]:.1f} {tunit[1]}" if d["times"] is not None
-                              else f"time point {t}")
-            if d["kind"] == "z":
-                ta, img_b = 0, s[0].max(0)
-                d.update(frame_a_text=f"z = {zm} (middle slice)", img_a_title=f"Optical section, z = {zm} (middle slice)",
-                         img_b_title=f"Max projection of all {d['nz']} z-slices",
-                         thumb_title="max projection")
-                thumb = img_b
-            elif d["kind"] == "t":
-                ta, img_b = 0, s[-1, zm]
-                zt = f", z = {zm}" if d["nz"] > 1 else ""
-                d.update(frame_a_text=f"first time point{zt}", img_a_title=f"First time point ({ttxt(0)}{zt})",
-                         img_b_title=f"Last time point ({ttxt(d['nt'] - 1)}{zt})",
-                         thumb_title=f"first time point ({ttxt(0)})")
-                thumb = s[0, zm]
-            else:
-                ta, img_b = 0, s[0, 0]
-                d.update(frame_a_text="single image", img_a_title="Image",
-                         img_b_title="Image with excluded areas", thumb_title="image")
-                thumb = img_b
-            if fig_on("file"):
-                _, d["aux"] = analyse_slice(s[ta, zm], d["valid"], d["thr"], d["G"], full=True)
+            d.update(angle_hist=ah, lt_hist=lh, fib_hist=fh, seg_hist=sh, S=S, angle=ang, frame_hists=frame_hists)
+            figure_images(d, s)
             PROGRESS.step(item=f"{name}  figure images")
-            d.update(img_a=s[ta, zm].copy(), img_b=img_b.copy(), thumb=thumb.copy(), angle_hist=ah, lt_hist=lh,
-                     fib_hist=fh, seg_hist=sh, S=S, angle=ang, frame_hists=frame_hists)
             rows += frows
             if fig_on("file"):
                 file_figure(d, pd.DataFrame(frows), file_out)
@@ -3000,8 +2999,28 @@ def analyse_folder(P, folder, files, out, hs_given):
     t_phase["analysing slices"] = time.time() - t0
 
     per = pd.DataFrame(rows)
+    # ---- quality check of every image; bad ones are listed, left out, or take their gel out (--bad-slices)
+    labels = SQ.read_labels(P.slice_labels) if P.slice_labels else {}
+    slice_q = SQ.assess(per, P.slice_model, labels, log=lambda *a: log(*a))
+    keep, gel_flags = SQ.apply_mode(slice_q, P.bad_slices, P.min_good_slices)
+    slice_q["path"] = slice_q["file"].map(lambda n: os.path.abspath(data[n]["path"]))
+    n_bad = int(slice_q["slice_status"].eq("bad").sum())
+    if n_bad:
+        log(f"slice check: {n_bad} of {len(slice_q)} image(s) bad; setting: {SQ.MODES[P.bad_slices]}")
+        for n, g in slice_q[slice_q["slice_status"].eq("bad")].groupby("file", sort=False):
+            log(f"  slice check {n}: {len(g)} of {int(per['file'].eq(n).sum())} image(s) bad")
+    if not keep.all():
+        per, tile_rows = drop_images(per, tile_rows, keep, data, P, detail)
     # ---- quality check per file (rules + optional trained model); file-level result on every row
     quality = QC.assess(per, P.qc_model, log=lambda *a: log(*a))
+    for n, texts in gel_flags.items():
+        i = quality["file"].eq(n)
+        quality.loc[i, "qc_status"] = "check"
+        quality.loc[i, "qc_flags"] = "; ".join([t for t in quality.loc[i, "qc_flags"] if t] + texts)
+    count = slice_q.groupby("file")["slice_status"]
+    quality.insert(quality.columns.get_loc("qc_ml_p_problem") + 1, "n_images", quality["file"].map(count.size()))
+    quality.insert(quality.columns.get_loc("n_images") + 1, "n_bad_images",
+                   quality["file"].map(count.agg(lambda v: int(v.eq("bad").sum()))))
     qmap = quality.set_index("file")
     per["qc_status"] = per["file"].map(qmap["qc_status"])
     per["qc_flags"] = per["file"].map(qmap["qc_flags"])
@@ -3072,13 +3091,14 @@ def analyse_folder(P, folder, files, out, hs_given):
         g_rows = global_settings(P, threshold_source, run_time, single_file, detail)
         f_rows = [r for n in dfiles for r in file_settings(data[n], threshold_source)]
         qd = quality[quality["file"].isin(dfiles)]
+        sq = slice_q[slice_q["file"].isin(dfiles)]
         reg = pd.DataFrame(reg_rows)
         if tc_frames:
             tpath = os.path.join(out, f"{prefix}_tile_changes.csv")
             pd.concat(tc_frames, ignore_index=True).to_csv(tpath, index=False)
             log(f"  saved {os.path.relpath(tpath, out)}")
             emit("OUT", "tile_changes", tpath)
-        sheets.append((os.path.join(out, f"{prefix}_summary"), per[per.date == date], g_rows + f_rows, date, qd, reg, pairs))
+        sheets.append((os.path.join(out, f"{prefix}_summary"), per[per.date == date], g_rows + f_rows, date, qd, reg, pairs, sq))
         if len(tiles):
             tpath = os.path.join(out, f"{prefix}_tiles.csv")
             tiles[tiles["file"].isin(dfiles)].to_csv(tpath, index=False)
@@ -3089,7 +3109,8 @@ def analyse_folder(P, folder, files, out, hs_given):
             for n in dfiles:
                 sheets.append((os.path.join(data[n]["file_out"], f"{n}_summary"), per[per.file == n],
                                g_rows + file_settings(data[n], threshold_source), None,
-                               quality[quality["file"] == n], None, None))
+                               quality[quality["file"] == n], None, None,
+                               slice_q[slice_q["file"] == n]))
         PROGRESS.step()
     PROGRESS.finish()
     t_phase["figures and spreadsheets"] = time.time() - t0
@@ -3099,9 +3120,9 @@ def analyse_folder(P, folder, files, out, hs_given):
               + ", ".join(f"{k} {Progress._t(v)}" for k, v in t_phase.items())
               + (f"; {total / n_slices:.1f} s per image" if n_slices else ""))
     summaries = []
-    for path, df_, rows_, date, qd, reg, pairs in sheets:
+    for path, df_, rows_, date, qd, reg, pairs, sq in sheets:
         written, *frames = write_spreadsheet(path, df_, rows_ + [("run_duration_s", round(total, 1), timing)], qd,
-                                             registration=reg, stats=date is not None, pairs=pairs)
+                                             registration=reg, stats=date is not None, pairs=pairs, slice_quality=sq)
         log(f"  saved {os.path.relpath(written, out)}")
         emit("OUT", "workbook" if date is not None else "file_workbook", written)
         if date is not None:
@@ -3110,6 +3131,80 @@ def analyse_folder(P, folder, files, out, hs_given):
     log(f"Run time: {timing}")
     emit("OUT", "results", out)
     return summaries
+
+
+def figure_images(d, s, use=None):
+    """Images of one file for the figures and the registration: d gets img_a, img_b, thumb and their titles.
+    s = stack (T, Z, Y, X); use = [(t, z)] of the images that count (None = all)."""
+    nt, nz = d["nt"], d["nz"]
+    zm = nz // 2
+    tunit = (60.0, "min") if d["times"] is not None and d["times"][-1] > 120 else (1.0, "s")
+
+    def ttxt(t):
+        return f"t = {d['times'][t] / tunit[0]:.1f} {tunit[1]}" if d["times"] is not None else f"time point {t}"
+    if d["kind"] == "z":
+        zs = sorted(z for _, z in use) if use else list(range(nz))
+        za = min(zs, key=lambda z: abs(z - zm))
+        what = f"z = {za} (middle slice)" if za == zm else f"z = {za} (good slice nearest the middle)"
+        ta, img_b = 0, s[0][zs].max(0)
+        d.update(frame_a_text=what, img_a_title=f"Optical section, {what}",
+                 img_b_title=f"Max projection of all {nz} z-slices" if not use else
+                 f"Max projection of the {len(zs)} good z-slices",
+                 thumb_title="max projection")
+        thumb = img_b
+    elif d["kind"] == "t":
+        ts = sorted({t for t, _ in use}) if use else [0, nt - 1]
+        ta, tb = ts[0], ts[-1]
+        za = zm
+        if use and (ta, za) not in use:
+            za = min((z for t, z in use if t == ta), key=lambda z: abs(z - zm))
+        zb = zm if not use or (tb, zm) in use else min((z for t, z in use if t == tb), key=lambda z: abs(z - zm))
+        first, last = ("First", "Last") if not use else ("First good", "Last good")
+        zt = f", z = {za}" if nz > 1 else ""
+        img_b = s[tb, zb]
+        d.update(frame_a_text=f"{first.lower()} time point{zt}", img_a_title=f"{first} time point ({ttxt(ta)}{zt})",
+                 img_b_title=f"{last} time point ({ttxt(tb)}{f', z = {zb}' if nz > 1 else ''})",
+                 thumb_title=f"{first.lower()} time point ({ttxt(ta)})")
+        thumb = s[ta, za]
+    else:
+        ta, za, img_b = 0, 0, s[0, 0]
+        d.update(frame_a_text="single image", img_a_title="Image",
+                 img_b_title="Image with excluded areas", thumb_title="image")
+        thumb = img_b
+    if fig_on("file"):
+        _, d["aux"] = analyse_slice(s[ta, za], d["valid"], d["thr"], d["G"], full=True)
+    d.update(img_a=s[ta, za].copy(), img_b=img_b.copy(), thumb=thumb.copy())
+
+
+def drop_images(per, tile_rows, keep, data, P, detail):
+    """Take the bad images out of everything made from them: the rows, the tiles, the pooled angles and
+    distributions, the projection used for registration, and the figures of the files concerned.
+    Not repeated: the fiber threshold and the hotspot, which were found with all images of the file."""
+    dropped = per[~keep]
+    gone = set(zip(dropped["file"], dropped["t_index"], dropped["z_index"]))
+    per = per[keep].reset_index(drop=True)
+    tile_rows = [r for r in tile_rows if (r["file"], r["t_index"], r["z_index"]) not in gone]
+    for name in dropped["file"].unique():
+        d = data[name]
+        d["frame_hists"] = fr = [h for h in d["frame_hists"] if (name, *h["tz"]) not in gone]
+        for k in ("lt_hist", "fib_hist", "seg_hist", "angle_hist"):
+            d[k] = sum(h[k] for h in fr)
+        d["S"], d["angle"] = pooled_orientation(sum(h["zsum"] for h in fr), sum(h["n"] for h in fr))
+        i = per["file"].eq(name)
+        per.loc[i, "file_order_S_pooled"], per.loc[i, "file_mean_angle_deg_pooled"] = d["S"], d["angle"]
+        s, *_ = load_stack(d["path"], P.pixel_size, P.z_step, P.stack_axis, P.t_interval)
+        figure_images(d, s, [h["tz"] for h in fr])
+        del s
+        if fig_on("file"):
+            file_figure(d, per[i], d["file_out"])
+        if detail and fig_on("slice_comparison"):
+            for old in glob.glob(os.path.join(glob.escape(d["file_out"]), f"{glob.escape(name)}_slice_*")):
+                os.remove(old)                    # drawn before the check, with the bad images in it
+            if i.sum() > 1:
+                file_detail_figures(d, per[i], fr, d["file_out"])
+        for k in ("aux", "img_a", "img_b"):
+            d.pop(k, None)
+    return per, tile_rows
 
 
 def save_distributions(path, names, data):

@@ -6,7 +6,9 @@ from PySide6.QtCore import Qt, Signal, QSettings
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QRadioButton, QSpinBox, QVBoxLayout, QWidget)
 
+from ml import sliceqc as SQ
 from .common import FIGURES
+from .slice_labels import labels_path, load_labels
 from .widgets import Page, button, hint, hbox
 
 
@@ -135,6 +137,35 @@ class OutputsPage(Page):
         gl.addWidget(row)
         self.lay.addWidget(g)
 
+        # --- bad slices
+        g = QGroupBox("Bad slices and time points")
+        gl = QVBoxLayout(g)
+        gl.addWidget(hint("Every slice or time point is checked too: by built-in rules, by your slice model, and by "
+                          "the labels you gave it on the Quality check page (your labels win). The ‘slice quality’ "
+                          "sheet lists every slice with the reason."))
+        self.bad_slices = QComboBox()
+        for k, t in (("report", "Only list them — nothing is left out"),
+                     ("drop", "Leave out the bad slices, keep the gel"),
+                     ("gel", "Leave out every gel that contains a bad slice")):
+            self.bad_slices.addItem(t, k)
+        self.min_good = QSpinBox()
+        self.min_good.setRange(0, 100)
+        self.min_good.setValue(50)
+        self.min_good.setSuffix(" %")
+        self.min_good_lbl = QLabel("mark a file ‘check’ if fewer good slices remain than")
+        gl.addWidget(hbox(QLabel("If a slice is bad:"), self.bad_slices, 12, self.min_good_lbl, self.min_good))
+        self.slice_on = QCheckBox("Also apply my trained slice model:")
+        self.slice_path = QLineEdit()
+        self.slice_path.setReadOnly(True)
+        self.slice_path.setPlaceholderText("Train and save one on the Quality check page → Single slices…")
+        row = hbox(self.slice_on, self.slice_path, button("Choose…", slot=self.browse_slice_model), stretch_end=False)
+        row.layout().setStretch(1, 1)
+        gl.addWidget(row)
+        self.bad_slices.currentIndexChanged.connect(self._sync)
+        self.min_good.valueChanged.connect(self._sync)
+        self.slice_on.toggled.connect(self._sync)
+        self.lay.addWidget(g)
+
         # --- iCloud Drive
         g = QGroupBox("Files in iCloud Drive")
         gl = QVBoxLayout(g)
@@ -174,6 +205,18 @@ class OutputsPage(Page):
         self.qc_on.setChecked(True)
         self._sync()
 
+    def browse_slice_model(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Slice model", os.path.dirname(self.slice_path.text()),
+                                           "Slice model (*.joblib)")
+        if p:
+            self.set_slice_model(p)
+
+    def set_slice_model(self, path):
+        """Use this model for new runs (called by the Quality check page after saving a slice model)."""
+        self.slice_path.setText(path)
+        self.slice_on.setChecked(True)
+        self._sync()
+
     def set_all(self, on):
         for cb in self.fig_cb.values():
             cb.setChecked(on)
@@ -188,6 +231,9 @@ class OutputsPage(Page):
         self.loc_browse.setEnabled(custom)
         self.dpi.setEnabled(not self.dpi_default.isChecked())
         self.qc_path.setEnabled(self.qc_on.isChecked())
+        self.slice_path.setEnabled(self.slice_on.isChecked())
+        for w in (self.min_good, self.min_good_lbl):
+            w.setVisible(self.bad_slices.currentData() == "drop")
         detail = self.det_full.isChecked() or self.data_page.mode == "file"
         for k in ("slices", "slice_comparison"):
             self.fig_cb[k].setEnabled(detail)
@@ -218,6 +264,12 @@ class OutputsPage(Page):
         if self.qc_on.isChecked() and not os.path.isfile(self.qc_path.text()):
             return ("The quality-check model file was not found (Outputs step): choose it again, or untick "
                     "‘apply my trained quality-check model’.")
+        if self.slice_on.isChecked():
+            try:
+                SQ.load_model(self.slice_path.text())
+            except Exception as e:
+                return (f"The slice model cannot be used ({e}). Choose it again in the Outputs step, or untick "
+                        "‘apply my trained slice model’.")
         return None
 
     def engine_args(self):
@@ -237,6 +289,13 @@ class OutputsPage(Page):
             a.append("--no-tiles")
         if self.qc_on.isChecked() and self.qc_path.text():
             a += ["--qc-model", self.qc_path.text()]
+        a += ["--bad-slices", self.bad_slices.currentData()]
+        if self.bad_slices.currentData() == "drop":
+            a += ["--min-good-slices", f"{self.min_good.value() / 100:g}"]
+        if self.slice_on.isChecked() and self.slice_path.text():
+            a += ["--slice-model", self.slice_path.text()]
+        if load_labels():
+            a += ["--slice-labels", labels_path()]
         if not self.free_space.isChecked():
             a.append("--keep-downloaded")
         return a
@@ -250,6 +309,8 @@ class OutputsPage(Page):
                     figs={k: cb.isChecked() for k, cb in self.fig_cb.items()}, share_y=self.share_y.isChecked(),
                     fmt=self.fmt.currentIndex(), dpi_default=self.dpi_default.isChecked(), dpi=self.dpi.value(),
                     tiles=self.tiles.isChecked(), qc_on=self.qc_on.isChecked(), qc_path=self.qc_path.text(),
+                    bad_slices=self.bad_slices.currentData(), min_good=self.min_good.value(),
+                    slice_on=self.slice_on.isChecked(), slice_path=self.slice_path.text(),
                     free_space=self.free_space.isChecked())
 
     def save_settings(self):
@@ -277,4 +338,8 @@ class OutputsPage(Page):
         self.free_space.setChecked(st.get("free_space", True))
         self.qc_path.setText(st.get("qc_path", ""))
         self.qc_on.setChecked(st.get("qc_on", False) and bool(st.get("qc_path")))
+        self.bad_slices.setCurrentIndex(max(self.bad_slices.findData(st.get("bad_slices", "report")), 0))
+        self.min_good.setValue(st.get("min_good", 50))
+        self.slice_path.setText(st.get("slice_path", ""))
+        self.slice_on.setChecked(st.get("slice_on", False) and bool(st.get("slice_path")))
         self._loading = False

@@ -462,6 +462,21 @@ the same folder, so a folder of only one or two files cannot be judged on those.
 numbers it relies on most; red entries in the last column are files where it disagrees with your label (worth a second look).
 <b>Save model…</b> stores it and switches it on for new runs (Outputs step). Aim for at least 10 problem and 10 ok files.
 Only open model files you made yourself.</p>
+<h3>Single slices and time points</h3>
+<p>A few bad slices do not make a whole stack bad, but they do enter its averages. Every slice or time point is therefore
+checked on its own, and the <b>slice quality</b> sheet lists all of them with the reason. A slice is bad if you labelled it so,
+if a built-in rule applies (sharpness or brightness suddenly different from the 3 slices on each side, uneven edges,
+saturation, dark or blurred tiles), or if your slice model gives it a probability of 0.5 or more. A label you gave always wins.</p>
+<p><b>Label and train</b> (Quality check page &rarr; <i>Single slices or time points</i>): pick a file, step through its slices with
+&uarr; &darr; and label them with the keys 1 (ok), 2 (dried), 3 (blurred), 4 (other problem) or 0 (no label). Shift selects
+several rows. Slices without a label are not used. <i>Train slice model</i> tests the model on whole gels it has not seen, so bad
+slices must come from at least 2 gels; aim for 5 or more.</p>
+<p><b>Outputs step &rarr; Bad slices and time points</b> sets what happens: <i>Only list them</i> (default, all numbers as before);
+<i>Leave out the bad slices, keep the gel</i>, which removes them from the averages, distributions, graphs, tile tables and the
+registration image, and marks a file &lsquo;check&rsquo; if too few good slices remain; or <i>Leave out every gel that contains a bad
+slice</i>, which marks all files of that gel &lsquo;check&rsquo;. The <b>per slice</b> sheet then holds only the slices that count. The
+fiber threshold and the hotspot are still found with all slices of the file. If the slices left out are at one end of the
+stack, check that Before and After still cover a similar depth.</p>
 <h3>Per-tile table</h3>
 <p><code>mmddyy_tiles.csv</code> has one row per tile: file, image (t, z), conditions, tile position (<code>x_um</code>, <code>y_um</code>),
 fiber area fraction, length density, pore and fiber size, mean fiber segment length, order parameter S, mean angle, coherency,
