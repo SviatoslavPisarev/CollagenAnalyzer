@@ -173,6 +173,10 @@ The app reads the experimental conditions from the file names, for example:
 | `other-…` | free note (use hyphens inside it) |
 | last part | file number shown in legends |
 
+Result folders and files use a short name: date, sample and file number, with `_AMF_` if the image was taken after AMF
+(`_sham_` after a sham), e.g. `102126_10_1003/` and `102126_10_AMF_1004/`. The full image name is in the figure titles and
+in the `file` column of the spreadsheets.
+
 Decimals can be written with a point or a `p` (`1.5min`, `1p5kHz`). A value that can be read in two ways (`2-5min`) is left
 empty and reported in the Files step and the log. The manual (section 3) lists every accepted form.
 
