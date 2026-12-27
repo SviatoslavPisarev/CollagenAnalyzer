@@ -274,7 +274,7 @@ class MainWindow(QMainWindow):
         self.plots = PlotsPage()
         self.patterns = PatternsPage()
         self.planner = PlannerPage()
-        self.models = ModelsPage()
+        self.models = ModelsPage(self.params)
         self.fibermodel = FiberModelPage(self.data, self.params)
         self.help = HelpPage()
         self.setup = SetupFlow((self.data, self.params, self.outputs, self.run), lambda: self.go(4))
@@ -285,6 +285,7 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(w)
         self.data.ready.run_now.connect(lambda: self.go(3))
         self.models.model_saved.connect(self.outputs.set_qc_model)
+        self.models.slices.model_saved.connect(self.outputs.set_slice_model)
         self.fibermodel.model_saved.connect(self.params.set_fiber_model)
         # back / next buttons on the setup pages
         for i, p in enumerate((self.data, self.params, self.outputs)):
@@ -389,6 +390,7 @@ class MainWindow(QMainWindow):
             ease.add_recent(summary or books, tiles)
         if books:
             self.plots.load_paths(books)
+            self.models.slices.load(books, quiet=True)
             try:
                 self.planner.load_paths(books)
             except Exception:

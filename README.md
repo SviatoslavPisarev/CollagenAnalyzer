@@ -64,6 +64,10 @@ On the **Quality check** page you can train a model on your own labelled files (
 file name marks a problem) and apply it to new runs. Each run also writes **mmddyy_tiles.csv**, the metrics of every
 13 µm tile, for finding local patterns. See section 14 of the manual.
 
+**Single slices and time points** are checked too. Label them on the Quality check page (ok, dried, blurred, …), train a
+slice model, and choose in the Outputs step whether bad slices are only listed (default), left out, or take their whole gel
+out. The **slice quality** sheet lists every slice with the reason.
+
 ### Time savers (new)
 
 **Recent analyses** (Files step and Results & plots → Recent) reopen earlier results on every results page in one click.

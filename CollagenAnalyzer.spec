@@ -22,7 +22,7 @@ hiddenimports = collect_submodules("skimage.filters") + collect_submodules("skim
                                              "gelstats", "changemap", "nc_physics", "PySide6.QtSvg", "PySide6.QtNetwork", "gui.plot_style",
                                              "gui.ease", "gui.errors", "ml.correlate",
                                              "matplotlib.backends.backend_qtagg", "matplotlib.backends.backend_agg",
-                                             "openpyxl", "collagen_core", "cloudfiles", "ml", "ml.qc", "joblib",
+                                             "openpyxl", "collagen_core", "cloudfiles", "ml", "ml.qc", "ml.sliceqc", "joblib",
                                              "sklearn.ensemble", "sklearn.impute", "sklearn.pipeline",
                                              "sklearn.model_selection", "sklearn.metrics",
                                              "sklearn.gaussian_process", "scipy.stats", "ml.planner",
