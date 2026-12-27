@@ -30,7 +30,7 @@
 <body>
 
 <h1>Collagen Reflectance Analyzer</h1>
-<p class="sub">User manual · version 1.5 · Matsui Lab, Hunter College (CUNY)</p>
+<p class="sub">User manual · version 1.6 · Matsui Lab, Hunter College (CUNY)</p>
 
 <p>The app measures the structure of collagen hydrogels in confocal <b>reflectance</b> images (.nd2 from the Nikon A1, or
 .tif): fiber density, pore size, fiber thickness and length, alignment and patchiness. It compares files before and after
@@ -471,6 +471,7 @@ saturation, dark or blurred tiles), or if your slice model gives it a probabilit
 &uarr; &darr; and label them with the keys 1 (ok), 2 (dried), 3 (blurred), 4 (other problem) or 0 (no label). Shift selects
 several rows. Slices without a label are not used. <i>Train slice model</i> tests the model on whole gels it has not seen, so bad
 slices must come from at least 2 gels; aim for 5 or more.</p>
+<img class="shot" src="img/slices.png" width="620" alt="Labelling single slices on the Quality check page">
 <p><b>Outputs step &rarr; Bad slices and time points</b> sets what happens: <i>Only list them</i> (default, all numbers as before);
 <i>Leave out the bad slices, keep the gel</i>, which removes them from the averages, distributions, graphs, tile tables and the
 registration image, and marks a file &lsquo;check&rsquo; if too few good slices remain; or <i>Leave out every gel that contains a bad
