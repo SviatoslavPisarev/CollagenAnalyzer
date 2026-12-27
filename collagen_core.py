@@ -28,7 +28,7 @@ the folder holds several dates, "other" if no name has a date):
   mmddyy_fiber_size_distribution.png one fiber-size (thickness) distribution per sample
   mmddyy_fiber_length_distribution.png one fiber-segment-length distribution per sample
   mmddyy_fiber_angle.png      one fiber-angle graph per sample of that date
-  <nd2 file name>.png         per file: slice, projection, masks, three graphs
+  NAME.png                    per file: slice, projection, masks, three graphs
   mmddyy_summary.xlsx         spreadsheet: "per slice" (every analysed image of every file:
                               all metrics, all settings, file and per-image metadata),
                               "per file" (mean and SD per file), "settings", "quality" (one row
@@ -41,10 +41,12 @@ the folder holds several dates, "other" if no name has a date):
   change_map_mmddyy_##.png    per sample: registered before/after images + maps of the local change
   mmddyy_tiles.csv            per-tile table: the metrics of every --tile-um tile of every analysed
                               image, with its position and a dark/blurred flag (not with --no-tiles)
-  <file name>/                one folder per file (default; not with --averages-only):
+  NAME/                       one folder per file (default; not with --averages-only).
+                              NAME = short name of the image: mmddyy_##_#### (date, sample, file number),
+                              mmddyy_##_AMF_#### after AMF, mmddyy_##_sham_#### after a sham:
     slices/NAME_z###.png      a figure of every analysed image
     NAME.png, NAME_slice_comparison.png, NAME_slice_distributions.png, NAME_summary.xlsx
-  With --averages-only the per-file figures <file name>.png are written to mmddyy_results/
+  With --averages-only the per-file figures NAME.png are written to mmddyy_results/
   and there are no per-file folders.
 
 Several folders (python collagen_reflectance_analysis.py FOLDER1 FOLDER2 ...):
@@ -53,7 +55,7 @@ Several folders (python collagen_reflectance_analysis.py FOLDER1 FOLDER2 ...):
   "per file" (all rows of every mmddyy_summary, with folder and results_folder columns),
   "settings" (the settings of each folder/date), "folders" (overview) and "quality".
 
-Single-file mode (--file NAME): only that file, written to mmddyy_results/NAME/
+Single-file mode (--file IMAGE): only that file, written to mmddyy_results/NAME/
 (with several folders: in every folder that contains it):
   slices/NAME_z###.png (or _t####[_z###].png)  one figure per analysed image: image, fiber
                               mask, orientation map, fiber segments, pore-size and fiber-size
@@ -1717,7 +1719,7 @@ def file_figure(d, df, out):
     fig.suptitle(" | ".join(x for x in (collagen_text(d), nc_text(d), condition_text(d), f"sample {d['sample']}",
                                         SERIES_NAME[kind]) if x)
                  + f"\n{d['name']}", fontsize=13)
-    savefig(fig, os.path.join(out, d["name"] + ".png"), 100)
+    savefig(fig, os.path.join(out, d["short"] + ".png"), 100)
 
 
 def slice_figure(img, valid, thr, G, out, aux, spec):
@@ -1859,7 +1861,7 @@ def file_detail_figures(d, df, frame_hists, out):
         if c in SECOND:
             a.legend(frameon=False, fontsize=8)
     fig.suptitle(f"{d['name']}: all analysed images compared ({SERIES_NAME[kind]}, {len(df)} images)", fontsize=14)
-    savefig(fig, os.path.join(out, f"{d['name']}_slice_comparison.png"), 100)
+    savefig(fig, os.path.join(out, f"{d['short']}_slice_comparison.png"), 100)
     # ---- distributions of every image, colored by depth / time
     cmap = plt.get_cmap("viridis")
     norm = matplotlib.colors.Normalize(np.nanmin(xs), np.nanmax(xs) if np.nanmax(xs) > np.nanmin(xs) else np.nanmin(xs) + 1)
@@ -1891,7 +1893,7 @@ def file_detail_figures(d, df, frame_hists, out):
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
     fig.colorbar(sm, ax=[a1, a2, a3, a4], fraction=0.02, pad=0.01).set_label(f"line color = {cbl}")
     fig.suptitle(f"{d['name']}: distributions of every analysed image ({len(frame_hists)} images)", fontsize=14)
-    savefig(fig, os.path.join(out, f"{d['name']}_slice_distributions.png"), 100)
+    savefig(fig, os.path.join(out, f"{d['short']}_slice_distributions.png"), 100)
 
 
 def sample_figure(smp, names, data, per, P, out):
@@ -2444,6 +2446,34 @@ def results_tag(files):
     return f"{dates[0]}_results" if len(dates) == 1 else f"{dates[0]}-{dates[-1]}_results"
 
 
+def result_name(name, condition):
+    """Short name of an image's result folder and files: mmddyy_##_#### (the file number at the end of the image
+    name), with _AMF_ (or _sham_) before the number if the image was taken after the field (or a sham), e.g.
+    '102126_10_Collagen_3mgml_z_AMF_500Hz_3min_1004' -> '102126_10_AMF_1004'. The conditions stay in the
+    spreadsheets and figure titles; repeating them in the paths made these too long for Windows (260 characters).
+    A name without mmddyy_## at the start or without a number at the end is kept as it is."""
+    m = re.match(r"^(\d{6}_\d+)_(?:.*_)?(\d+)$", name)
+    if not m:
+        return name
+    tag = {"After AMF": "AMF_", "After sham": "sham_"}.get(condition, "")
+    return f"{m.group(1)}_{tag}{m.group(2)}"
+
+
+def result_names(files, after_pattern):
+    """{image name: its result_name} for all images of a folder. If two images would get the same short name,
+    the later ones (sorted by name) get -2, -3 ... so that no result overwrites another."""
+    out, used = {}, set()
+    for name in sorted({os.path.splitext(os.path.basename(f))[0] for f in files}):
+        cond = "After sham" if parse_sham(name) else "After AMF" if is_after_amf(name, after_pattern) else "Before AMF"
+        base = short = result_name(name, manual(name).get("condition", cond))
+        k = 2
+        while short.lower() in used:                  # Windows and Mac do not tell capitals apart
+            short, k = f"{base}-{k}", k + 1
+        used.add(short.lower())
+        out[name] = short
+    return out
+
+
 # ----------------------------------------------------------------------------- main
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2751,9 +2781,11 @@ def analyse_folder(P, folder, files, out, hs_given):
     (results folder, date, (per slice, per file, settings)) for the date summaries."""
     single_file = None
     detail = not P.averages_only
+    # named from all images of the folder, so that an image has the same result name in every run
+    short = result_names([*folder_files(folder), *files], P.after_pattern)
     if P.file:
         single_file = os.path.splitext(os.path.basename(files[0]))[0]
-        out = os.path.join(out, single_file)
+        out = os.path.join(out, short[single_file])
         os.makedirs(os.path.join(out, "slices"), exist_ok=True)
     os.makedirs(out, exist_ok=True)
     if P.fiber_model:
@@ -2786,7 +2818,7 @@ def analyse_folder(P, folder, files, out, hs_given):
             if key not in man:
                 log(f"  WARNING: file name {name}: {msg}")
         cond = man.get("condition", cond)
-        log(f"reading {name}")
+        log(f"reading {name}" + (f"  (results: {short[name]})" if short[name] != name else ""))
         s, px, dz, times = load_stack(f, P.pixel_size, P.z_step, P.stack_axis, P.t_interval)
         G = geometry(px, P)
         kind = series_kind(s.shape)
@@ -2849,7 +2881,7 @@ def analyse_folder(P, folder, files, out, hs_given):
         fmeta, smeta = read_nd2_metadata(f) if f.lower().endswith(".nd2") else ({}, {})
         if name in data:
             sys.exit(f"two files share the name '{name}' (e.g. .nd2 and .tif); keep only one")
-        data[name] = dict(name=name, path=f, date=date, sample=smp, condition=cond, manual=set_by_hand, custom=custom,
+        data[name] = dict(name=name, short=short[name], path=f, date=date, sample=smp, condition=cond, manual=set_by_hand, custom=custom,
                           amf_hz=hz, amf_s=sec, amf_vpp=vpp, amf_v=vm, **coil, collagen_mgml=cmg,
                           nc_nM=nc_nm, mixing=mix, inc_s=inc_s, other=other,
                           px=px, dz=dz, hotspot=hs, valid=valid, nt=s.shape[0], nz=s.shape[1],
@@ -2926,7 +2958,7 @@ def analyse_folder(P, folder, files, out, hs_given):
             z_um = lambda t, z, zp=d["zpos"]: float(zp[z])
             log(f"analysing {name}: {len(frames)} image(s) ({SERIES_NAME[d['kind']]})")
             # detailed mode: every file gets its own folder results/<file>/ with slices/
-            file_out = out if (single_file or not detail) else os.path.join(out, name)
+            file_out = out if (single_file or not detail) else os.path.join(out, d["short"])
             d["file_out"] = file_out
             os.makedirs(file_out, exist_ok=True)
             slice_figs = detail and fig_on("slices")
@@ -2942,7 +2974,7 @@ def analyse_folder(P, folder, files, out, hs_given):
                     if d["nz"] > 1:
                         parts.append(f"z = {z} ({z_um(t, z):.3f} µm)"); tags.append(f"z{z:03d}")
                     tag = "_".join(tags) or "image"
-                    return dict(path=os.path.join(file_out, "slices", f"{name}_{tag}.png"), hotspot=d["hotspot"],
+                    return dict(path=os.path.join(file_out, "slices", f"{d['short']}_{tag}.png"), hotspot=d["hotspot"],
                                 title=" | ".join(x for x in (collagen_text(d), nc_text(d), condition_text(d), f"sample {d['sample']}") if x)
                                       + f"\n{name} — " + (", ".join(parts) or "single image"),
                                 fig=dict(fmt=FIG["fmt"], dpi=FIG["dpi"]))
@@ -3085,7 +3117,7 @@ def analyse_folder(P, folder, files, out, hs_given):
                     tc_frames.append(tcd)
             PROGRESS.step()
         PROGRESS.set_item(f"{date} figures and spreadsheets")
-        prefix = single_file or date
+        prefix = short[single_file] if single_file else date
         if not single_file:
             date_figures(date, samples, data, per, out, P.share_y)
         g_rows = global_settings(P, threshold_source, run_time, single_file, detail)
@@ -3107,7 +3139,7 @@ def analyse_folder(P, folder, files, out, hs_given):
         save_distributions(os.path.join(out, f"{prefix}_distributions.npz"), dfiles, data)
         if detail and not single_file:          # each file's own workbook in its folder
             for n in dfiles:
-                sheets.append((os.path.join(data[n]["file_out"], f"{n}_summary"), per[per.file == n],
+                sheets.append((os.path.join(data[n]["file_out"], f"{data[n]['short']}_summary"), per[per.file == n],
                                g_rows + file_settings(data[n], threshold_source), None,
                                quality[quality["file"] == n], None, None,
                                slice_q[slice_q["file"] == n]))
@@ -3198,7 +3230,7 @@ def drop_images(per, tile_rows, keep, data, P, detail):
         if fig_on("file"):
             file_figure(d, per[i], d["file_out"])
         if detail and fig_on("slice_comparison"):
-            for old in glob.glob(os.path.join(glob.escape(d["file_out"]), f"{glob.escape(name)}_slice_*")):
+            for old in glob.glob(os.path.join(glob.escape(d["file_out"]), f"{glob.escape(d['short'])}_slice_*")):
                 os.remove(old)                    # drawn before the check, with the bad images in it
             if i.sum() > 1:
                 file_detail_figures(d, per[i], fr, d["file_out"])

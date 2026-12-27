@@ -161,7 +161,7 @@ After AMF orange, AMF without NCs purple, sham grey). The panel on the right cou
 <p><b>Choose a mode</b> with the switch at the top right of the folder box:</p>
 <table>
 <tr><th>Mode</th><th>What it does</th><th>Results</th></tr>
-<tr><td>One file</td><td>A detailed report of a single file</td><td><code>mmddyy_results/&lt;file&gt;/</code>: a figure of every analysed image, slice comparisons, spreadsheet</td></tr>
+<tr><td>One file</td><td>A detailed report of a single file</td><td><code>mmddyy_results/mmddyy_##_####/</code>: a figure of every analysed image, slice comparisons, spreadsheet</td></tr>
 <tr><td>One folder</td><td>All files of a folder (or the ticked ones)</td><td><code>mmddyy_results/</code> in the folder: per-file folders, sample and per-date comparisons, <code>mmddyy_summary.xlsx</code></td></tr>
 <tr><td>Several folders</td><td>Each folder analysed on its own</td><td>As above in each folder, plus one <code>summary.xlsx</code> combining all folders</td></tr>
 </table>
@@ -376,7 +376,10 @@ position and a dark / blurred flag (Section 14).</td></tr>
 <tr><td><code>mmddyy_distributions.npz</code></td><td>Histograms behind the distribution graphs; used by Results &amp; plots.</td></tr>
 <tr><td><code>sample_mmddyy_##.png</code></td><td>Before vs after comparison of one sample.</td></tr>
 <tr><td><code>mmddyy_fiber_density.png</code> etc.</td><td>Per-date figures, one panel per sample.</td></tr>
-<tr><td><code>&lt;file name&gt;/</code></td><td>Per-file folder (detailed mode): per-file figure, slice comparison, <code>slices/</code>, the file's own spreadsheet.</td></tr>
+<tr><td><code>mmddyy_##_####/</code>, <code>mmddyy_##_AMF_####/</code></td><td>Per-file folder (detailed mode): per-file figure, slice comparison, <code>slices/</code>, the file's own spreadsheet.
+The folder and its files have a short name: date, sample and file number of the image, with <code>_AMF_</code> if it was taken after AMF
+(<code>_sham_</code> after a sham), e.g. <code>102126_10_1003</code> and <code>102126_10_AMF_1004</code>. The full image name is in the figure titles and in the
+<code>file</code> column of the spreadsheets. An image without a date and sample at the start or a number at the end of its name keeps its full name.</td></tr>
 </table>
 
 <h2 id="metrics"><a name="metrics"></a>10. What the numbers mean</h2>
