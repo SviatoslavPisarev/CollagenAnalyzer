@@ -80,3 +80,21 @@ def test_files_flagged_only_for_their_gel_come_back(tmp_path, flags, back):
 def test_no_spreadsheet(tmp_path):
     sl, og = PT.load_slices(str(tmp_path / "120126_tiles.csv"))
     assert not len(sl) and not og
+
+
+def test_dates_with_a_leading_zero():
+    """A tile table read back from CSV has lost the 0 of 010527; the spreadsheet has not."""
+    t, s = data()
+    sel = PT.select(t.assign(date="10527"), slice_mode="good", slices=s.assign(date="010527"))[0]
+    assert set(sel["file"]) == {"c", "d"}
+
+
+def test_same_file_name_in_two_folders():
+    t, s = data()
+    two = pd.concat([t.assign(_src="A"), t.assign(_src="B")], ignore_index=True)
+    both = pd.concat([s.assign(_src="A"), s.assign(_src="B", bad=False)], ignore_index=True)
+    keep, notes = PT.slice_filter(two, "good", both)
+    assert set(two[keep & two["_src"].eq("A")]["file"]) == {"c", "d"} and two[keep]["_src"].eq("B").sum() == len(t)
+    assert notes[0].startswith("6 of 8 gel(s)")
+    keep, _ = PT.slice_filter(two, "drop", both)
+    assert (~keep).sum() == 3 * len(BAD)

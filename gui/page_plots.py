@@ -19,12 +19,14 @@ import matplotlib.colors as mcolors
 
 import collagen_core as core
 import gelstats as GS
+from ml import patterns as PT
 from .plot_style import (StylePanel, DragLabels, rc, cond_colors, fit_line, PALETTES, NUMERIC_CMAP, FIG_SIZES,
                          register_app_font)
 from .widgets import Page, button, hint, hbox
 from .widgets import ThemedCanvas, full_screen
 from . import ease
 from .errors import friendly
+from .slice_labels import load_labels
 from . import style
 
 METRICS = [
@@ -102,6 +104,7 @@ class ResultsStore:
         self.hists = {}            # uid -> {lt, fib, seg, ang, S, frames: {(t,z): {...}}}
         self.info = {}             # uid -> first row (labels)
         self.user_fields = []      # parameters added in the app (column names)
+        self._verdicts = {}        # workbook -> (its time, PT.read_verdicts)
 
     def load(self, path):
         path = os.path.abspath(path)
@@ -169,6 +172,42 @@ class ResultsStore:
                     elif len(parts) == 4:
                         h["frames"].setdefault((int(parts[1]), int(parts[2])), {})[parts[3]] = z[key]
 
+    def verdicts(self):
+        """Slice check of the loaded results: (images with _src and bad, {(_src, file)} marked 'check' only because
+        their gel has a bad image). Read when first needed, and again when a workbook has changed."""
+        parts, only_gel = [], set()
+        for src in self.per["_src"].unique():
+            books = sorted(glob.glob(os.path.join(glob.escape(src), "*_summary.xlsx")))
+            books += [p for p in self.sources if os.path.dirname(p) == src and p not in books]
+            for p in books:
+                if os.path.basename(p).startswith("~$") or not p.endswith(".xlsx") or not os.path.isfile(p):
+                    continue                         # ~$: Excel's lock file of an open workbook
+                stamp = os.path.getmtime(p)
+                if self._verdicts.get(p, (None,))[0] != stamp:
+                    self._verdicts[p] = (stamp, PT.read_verdicts(p))
+                s, og = self._verdicts[p][1]
+                if len(s):
+                    parts.append(s.assign(_src=src))
+                    only_gel |= {(src, f) for f in og}
+        return (pd.concat(parts, ignore_index=True) if parts else None), only_gel
+
+    def pooled(self, uid, which, rows=None):
+        """Histogram of a file over the images in rows (rows of per; None: all analysed images, as saved by the run).
+        which 'S': [pooled S, mean angle]. None if the run saved no histograms of these images."""
+        h = self.hists.get(uid, {})
+        if rows is None:
+            return h.get(which)
+        fr = [h.get("frames", {}).get((int(t), int(z)), {}) for t, z in zip(rows["t_index"], rows["z_index"])]
+        key = "ang" if which == "S" else which
+        if not fr or any(key not in f for f in fr):
+            return None
+        if which != "S":
+            return np.sum([np.asarray(f[key], float) for f in fr], axis=0)
+        n = np.array([f["ang"].sum() for f in fr], float)      # fiber pixels: S of an image = |mean of exp(2i angle)|
+        ok = n > 0
+        z = rows["order_S"].to_numpy(float) * np.exp(2j * np.radians(rows["mean_angle_deg"].to_numpy(float)))
+        return np.array(core.pooled_orientation((z[ok] * n[ok]).sum(), n.sum()))
+
     def clear(self):
         self.__init__()
 
@@ -184,6 +223,8 @@ class PlotsPage(Page):
                          "combine any files in your own graphs. Results of a run are loaded automatically.",
                          scroll=False)
         self.store = ResultsStore()
+        self.per = self.store.per               # rows of the store that the Slices choice leaves in
+        self.slice_notes = []
         self.plotted = []                       # rows of the plotted data (for CSV export)
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
@@ -281,6 +322,14 @@ class PlotsPage(Page):
                                  "(drying, handling, re-imaging). With this on, each bar is the AMF change minus the "
                                  "mean sham change of the same date (all dates if that day has no sham).")
         f.addRow("", self.sub_sham)
+        self.slice_mode = QComboBox()
+        for k, t in PT.SLICE_MODES:
+            self.slice_mode.addItem(t, k)
+        self.slice_mode.setToolTip("Bad slices and time points: as judged by the run (slice quality sheet), corrected "
+                                   "by your current labels on the Quality check page. No new analysis is needed. A gel "
+                                   "is only good if all its loaded files, Before and After, ticked or not, have only "
+                                   "good slices. The note under the graph says what was left out.")
+        f.addRow("Slices", self.slice_mode)
         self.excl_qc = QCheckBox("Leave out files the quality check marked ‘check’")
         self.excl_qc.setToolTip("On: the same files as in the spreadsheet's changes and statistics sheets and in the "
                                 "Experiment planner. The note under the graph says how many files were left out.")
@@ -400,7 +449,7 @@ class PlotsPage(Page):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.redraw)
         for w in (self.ptype, self.metric_cb, self.dist, self.xaxis, self.style_, self.err, self.layout_, self.group_by,
-                  self.color_by, self.label_by):
+                  self.color_by, self.label_by, self.slice_mode):
             w.currentIndexChanged.connect(self._controls_changed)
         for w in (self.smooth, self.ncols, self.fig_w, self.fig_h):
             w.valueChanged.connect(self._schedule)
@@ -419,12 +468,17 @@ class PlotsPage(Page):
         self._controls_changed()
         ease.remember("plots", dict(ptype=self.ptype, metric=self.metric_cb, dist=self.dist, err=self.err,
                                     smooth=self.smooth, logx=self.logx, sub_sham=self.sub_sham,
-                                    excl_qc=self.excl_qc,
+                                    excl_qc=self.excl_qc, slice_mode=self.slice_mode,
                                     layout=self.layout_, group_by=self.group_by, ncols=self.ncols,
                                     share_y=self.share_y, color_by=self.color_by, label_by=self.label_by,
                                     size=self.size_preset, dpi=self.dpi))
         style.on_theme_change(self._btn_icons)
         self._btn_icons()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.slice_mode.currentData() != "all":      # slices may have been labelled on the Quality check page
+            self._schedule()
 
     # ------------------------------------------------------------------ loading
     def load_dialog(self):
@@ -969,6 +1023,25 @@ class PlotsPage(Page):
             self.cards_lay.addWidget(fr, 1)
         self.cards.setVisible(bool(cards))
 
+    def _use_slices(self, files):
+        """Apply the Slices choice: sets self.per and self.slice_notes, returns the files that still have images."""
+        mode, per = self.slice_mode.currentData(), self.store.per
+        self.per, self.slice_notes = per, []
+        if mode == "all":
+            return files
+        slices, only_gel = self.store.verdicts()
+        keep, self.slice_notes = PT.slice_filter(per, mode, slices, load_labels())
+        self.per = per[keep].copy()
+        if only_gel and "qc_status" in per:     # bad slices are handled here: no reason left to leave these out
+            back = [k in only_gel for k in zip(self.per["_src"], self.per["file"])]
+            self.per.loc[back, "qc_status"] = "ok"
+        have = set(self.per["uid"])
+        left = [u for u in files if u in have]
+        if not left:
+            raise ValueError("No images of the ticked files are left with ‘" + self.slice_mode.currentText() + "’: "
+                             + "; ".join(self.slice_notes) + ".")
+        return left
+
     def redraw(self):
         self.plotted = []
         if self.ptype.currentData() != "stats":
@@ -986,10 +1059,14 @@ class PlotsPage(Page):
         try:
             import matplotlib
             self._axs = []
+            files = self._use_slices(files)
             with matplotlib.rc_context(rc(self.S)):
                 {"series": self.plot_series, "perfile": self.plot_perfile, "change": self.plot_change,
                  "stats": self.plot_stats, "param": self.plot_param, "dist": self.plot_dist}[self.ptype.currentData()](files)
             self.drag.tag(self.fig, self._axs)
+            if self.slice_notes:
+                self.note.setText(f"{self.note.text()} Slices: {self.slice_mode.currentText()} "
+                                  f"({'; '.join(self.slice_notes)}).")
         except Exception as e:
             import traceback
             self.fig.clear()
@@ -998,6 +1075,9 @@ class PlotsPage(Page):
             ax.text(0.5, 0.5, f"Cannot draw this graph:\n{e}", ha="center", va="center", color=style.ERROR,
                     transform=ax.transAxes, wrap=True)
             traceback.print_exc()
+            self.plotted = []
+            self._set_cards([])
+            self.note.setText("")
         self.canvas.draw_idle()
 
     def _metric(self):
@@ -1006,7 +1086,7 @@ class PlotsPage(Page):
     def plot_series(self, files):
         col, mlabel = self._metric()
         no_of = lambda u: str(self.store.info[u]["file"]).split("_")[-1]
-        per = self.store.per
+        per = self.per
         cols = self.colors(files)
         groups = self.groups(files)
         axs = self._axes(len(groups))
@@ -1033,7 +1113,8 @@ class PlotsPage(Page):
                         x = np.array(list(g.groups.keys()), float)
                         xlabels.add("time point")
                 elif mode == "index":
-                    x, y = np.arange(len(df)), df[col].to_numpy()
+                    allrows = self.store.per.index[self.store.per.uid == u]      # keep the number of each image
+                    x, y = np.flatnonzero(allrows.isin(df.index)), df[col].to_numpy()
                     xlabels.add("image number")
                 else:
                     x, y = df["z_um"].to_numpy(float), df[col].to_numpy(float)
@@ -1063,7 +1144,7 @@ class PlotsPage(Page):
 
     def plot_perfile(self, files):
         col, mlabel = self._metric()
-        per = self.store.per
+        per = self.per
         cols = self.colors(files)
         groups = self.groups(files)
         axs = self._axes(len(groups))
@@ -1115,7 +1196,7 @@ class PlotsPage(Page):
 
     def _per_file(self, files, col):
         """Per-file table of the ticked files (mean of col over each file's images) for gelstats."""
-        per = self.store.per[self.store.per["uid"].isin(files)]
+        per = self.per[self.per["uid"].isin(files)]
         g = per.groupby("uid", sort=False)
         keep = [c for c in ("date", "sample", "_src", "condition", "arm", "nc_conc_nM", "qc_status", "registration_status",
                             "imaging_settings_differ", "amf_freq_hz",
@@ -1312,7 +1393,7 @@ class PlotsPage(Page):
         col, mlabel = self._metric()
         xcol = self.xaxis.currentData()
         xlab, sc = next((l, s) for k, l, s in self.param_x() if k == xcol)
-        per = self.store.per
+        per = self.per
         info = self.store.info
         cols = self.colors(files)
         groups = self.groups(files)
@@ -1391,7 +1472,13 @@ class PlotsPage(Page):
 
     def plot_dist(self, files):
         which = self.dist.currentData()
-        have = [u for u in files if which in self.store.hists.get(u, {})]
+        hists, n_all = {}, self.store.per["uid"].value_counts()
+        for u in files:
+            rows = self.per[self.per["uid"] == u]
+            rows = rows if len(rows) < n_all[u] else None        # None: every image counts, as pooled by the run
+            hists[u] = {k: self.store.pooled(u, k, rows) for k in dict.fromkeys((which, "S" if which == "ang" else which))}
+        have = [u for u in files if hists[u][which] is not None]
+        missing = len(files) - len(have)
         if not have:
             raise ValueError("No distribution data for these files. Distributions need the *_distributions.npz "
                              "file next to the spreadsheet (written by version 1.0 of the app or newer). "
@@ -1404,14 +1491,14 @@ class PlotsPage(Page):
         xmax_all = None
         if which != "ang":          # same x-range in every panel
             xmax_all = {"lt": core.lt_xmax, "fib": core.fib_xmax, "seg": core.seg_xmax}[which](
-                [np.asarray(self.store.hists[u][which], float) for u in have])
+                [np.asarray(hists[u][which], float) for u in have])
         xlab = {"lt": core.DIST_X, "fib": core.FIB_X, "seg": core.SEG_X, "ang": ""}[which]
         for a, (gname, us) in zip(axs, groups):
             for u in us:
-                h = np.asarray(self.store.hists[u][which], float)
+                h = np.asarray(hists[u][which], float)
                 lab = self.label(u)
                 if which == "ang":
-                    S = self.store.hists[u].get("S", [np.nan, np.nan])
+                    S = hists[u]["S"] if hists[u]["S"] is not None else [np.nan, np.nan]
                     core.rose(a, h, cols[u], label=f"{lab}: S = {S[0]:.2f}")
                     for c_, v in zip(np.linspace(-87.5, 87.5, len(h)), h / max(h.sum(), 1)):
                         self.plotted.append(dict(panel=gname, file=u, angle_deg=c_, fraction=v))
@@ -1444,11 +1531,16 @@ class PlotsPage(Page):
                 a.set_title(gname)
         ylab = ("% below x" if (cum or which == "fib") else
                 {"lt": core.DIST_Y, "seg": core.SEG_Y}.get(which, ""))
-        self._finish(axs, xlab, ylab, dict(DISTS)[which] + " — all analysed images of each file")
+        self._finish(axs, xlab, ylab, dict(DISTS)[which] + " — "
+                     + ("all analysed images of each file" if self.slice_mode.currentData() == "all" else
+                        "good images of each file" if self.slice_mode.currentData() == "drop" else
+                        "gels with only good images"))
         self.note.setText({"lt": "Area-weighted: share of the pore area at each pore size.",
                            "fib": "Fiber size is shown cumulative (values come in pixel steps).",
                            "seg": "Each fiber segment counts once.",
-                           "ang": "Radius = fraction of fiber pixels; S = order parameter (0 random, 1 aligned)."}[which])
+                           "ang": "Radius = fraction of fiber pixels; S = order parameter (0 random, 1 aligned)."}[which]
+                          + (f" {missing} file(s) without saved distributions of these images are not shown."
+                             if missing else ""))
 
     # ------------------------------------------------------------------ recent / full screen / copy
     def _fill_recent(self):
@@ -1535,5 +1627,8 @@ class PlotsPage(Page):
         start = QSettings().value("plots/save_dir", os.path.expanduser("~"))
         p, _ = QFileDialog.getSaveFileName(self, "Export plotted data", os.path.join(start, "plot_data.csv"), "CSV (*.csv)")
         if p:
-            pd.DataFrame(self.plotted).to_csv(p, index=False)
+            d = pd.DataFrame(self.plotted)
+            if self.slice_notes:
+                d["slices"] = f"{self.slice_mode.currentText()} ({'; '.join(self.slice_notes)})"
+            d.to_csv(p, index=False)
             self.note.setText(f"Saved {p}")

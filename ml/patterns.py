@@ -56,12 +56,17 @@ def load_tiles(paths):
 
 
 def load_slices(tiles_csv):
-    """Verdict of every image of one run, from the summary spreadsheet beside its tile table:
+    """read_verdicts of the summary spreadsheet beside a tile table."""
+    book = re.sub(r"_tiles\.csv$", "_summary.xlsx", tiles_csv)
+    return read_verdicts(book if book != tiles_csv else "")
+
+
+def read_verdicts(book):
+    """Verdict of every image of one run, from its summary spreadsheet:
     (images: date, sample, file, t_index, z_index, bad; files marked 'check' only because their gel has a bad
     image). Empty for results without a 'slice quality' sheet (before version 1.6)."""
     none = pd.DataFrame(columns=["date", "sample", "file", "t_index", "z_index", "bad"]), set()
-    book = re.sub(r"_tiles\.csv$", "_summary.xlsx", tiles_csv)
-    if book == tiles_csv or not os.path.isfile(book):
+    if not os.path.isfile(book):
         return none
     text = {"date": str, "sample": str, "file": str}
     with pd.ExcelFile(book) as x:
@@ -78,39 +83,46 @@ def load_slices(tiles_csv):
 
 
 def slice_filter(tiles, mode, slices=None, labels=None):
-    """(rows of tiles to keep, notes) for a SLICE_MODES mode. slices: images of load_slices of all sources;
-    labels: {SQ.slice_key: label} given by hand since the run, which win over the run's verdict."""
+    """(rows of tiles to keep, notes) for a SLICE_MODES mode. tiles: any table with one or more rows per image.
+    slices: images of load_slices of all sources; labels: {SQ.slice_key: label} given by hand since the run, which
+    win over the run's verdict. With a _src column (results folder) in both tables, files and gels of the same name
+    in different folders are kept apart."""
     if mode == "all" or not len(tiles):
         return pd.Series(True, index=tiles.index), []
-    key = ["file", "t_index", "z_index"]
+    src = ["_src"] if "_src" in tiles else []
+    fkey, key = src + ["file"], src + ["file", "t_index", "z_index"]
+
+    def ids(d, cols):
+        return pd.Series(list(d[cols].itertuples(index=False, name=None)), index=d.index, dtype=object)
     img = tiles[["date", "sample"] + key].drop_duplicates(key).assign(bad=np.nan)
+    # the gel of a file as the tiles name it: a spreadsheet may write the date differently (010527 or 10527)
+    gel_of = dict(zip(ids(img, fkey), ids(img, src + ["date", "sample"])))
     if slices is not None and len(slices):         # also the images a run left out: they make a gel not good
-        s = slices[slices["file"].isin(set(img["file"]))].assign(bad=lambda d: d["bad"].astype(float))
+        s = slices[ids(slices, fkey).isin(set(gel_of))].assign(bad=lambda d: d["bad"].astype(float))
         img = pd.concat([img, s], ignore_index=True).drop_duplicates(key, keep="last")
-    names = [SQ.slice_key(*v) for v in img[key].itertuples(index=False)]
+    names = [SQ.slice_key(*v) for v in img[["file", "t_index", "z_index"]].itertuples(index=False)]
     lab = pd.Series([(labels or {}).get(k) for k in names], index=img.index, dtype=object)
     img["bad"] = img["bad"].where(lab.isna(), lab.ne(SQ.OK).astype(float))
     notes = []
     if mode == "drop":
-        state = dict(zip(names, img["bad"]))
-        bad = pd.Series([state[SQ.slice_key(*v)] for v in tiles[key].itertuples(index=False)], index=tiles.index)
-        n, un = int(img["bad"].eq(1).sum()), img.loc[img["bad"].isna(), "file"].nunique()
+        bad = ids(tiles, key).map(dict(zip(ids(img, key), img["bad"])))
+        n, un = int(img["bad"].eq(1).sum()), len(img.loc[img["bad"].isna(), fkey].drop_duplicates())
         notes.append(f"{n} bad slice(s) left out" if n else "no bad slices found")
         if un:
             notes.append(f"{un} file(s) have slices that were never checked; these are included (analyse them again "
                          "with version 1.6 or later to check them)")
         return bad.ne(1), notes
-    gel = img["date"].astype(str) + "|" + img["sample"].astype(str)
+    gel = ids(img, fkey).map(gel_of)
     has_bad = set(gel[img["bad"].eq(1)])
     unknown = set(gel[img["bad"].isna()]) - has_bad
-    g = tiles["date"].astype(str) + "|" + tiles["sample"].astype(str)
+    g = ids(tiles, fkey).map(gel_of)
     notes.append(f"{gel.nunique() - len(has_bad) - len(unknown)} of {gel.nunique()} gel(s) have only good slices")
     if has_bad:
         notes.append(f"{len(has_bad)} gel(s) with a bad slice left out: "
-                     + ", ".join(sorted(k.split('|')[1] for k in has_bad)))
+                     + ", ".join(sorted(str(k[-1]) for k in has_bad)))
     if unknown:
         notes.append(f"{len(unknown)} gel(s) with slices that were never checked left out (analyse them again with "
-                     "version 1.6 or later): " + ", ".join(sorted(k.split('|')[1] for k in unknown)))
+                     "version 1.6 or later): " + ", ".join(sorted(str(k[-1]) for k in unknown)))
     return ~g.isin(has_bad | unknown), notes
 
 
