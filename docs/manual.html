@@ -312,6 +312,13 @@ the metric and options below them.</p>
 <tr><td>Metric vs experimental parameter</td><td>Dose–response style: a metric against NC concentration, collagen, AMF frequency/time/voltage, incubation time</td><td>Points or points joined by lines (per color), log x-axis</td></tr>
 <tr><td>Distribution</td><td>Pore size, fiber size, fiber length (curves or cumulative) and fiber angle (rose plots)</td><td>Distribution curve or cumulative</td></tr>
 </table>
+<p><b>Slices</b> sets what happens to slices and time points judged bad (section 14), in all six graphs. <i>Use all slices, as
+analysed</i> is the default. <i>All gels, without their bad slices</i> keeps every gel and leaves out only its bad slices. <i>Only
+gels where every slice is good</i> leaves out a gel if any slice of its loaded Before or After files is bad, ticked or not. No new
+analysis is needed: the page uses the <b>slice quality</b> sheet of <code>mmddyy_summary.xlsx</code> in the results folder and the
+labels you have given since. The note under the graph says what was left out, and the CSV export records it. Slices a run already
+left out cannot come back here. Results from before version 1.6 have no slice check: their gels are kept in the second choice and
+left out in the third. The sheets of the spreadsheet itself do not change.</p>
 <img class="shot" src="img/plot_dist.png" width="880">
 <p class="cap">Pore-size distributions, one panel per sample (same x-range in every panel).</p>
 <h3>4. Layout and labels</h3>
