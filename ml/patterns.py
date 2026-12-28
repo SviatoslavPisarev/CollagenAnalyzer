@@ -9,8 +9,13 @@ show local remodeling that a whole-image average hides.
 Tiles of one image are not independent samples: compare conditions with one value per file or per
 sample (as done here), not with tile counts.
 """
+import os
+import re
+
 import numpy as np
 import pandas as pd
+
+from . import sliceqc as SQ
 
 # column, short name, words used for naming clusters (low, high), log-transform
 FEATURES = [
@@ -28,6 +33,10 @@ FEAT = {f[0]: f for f in FEATURES}
 DEFAULT_FEATURES = ["area_frac_pct", "length_density_um_per_um2", "pore_lt_mean_um", "fiber_lt_mean_um", "order_S",
                     "coherency"]
 KEY = ["file", "t_index", "z_index", "tile_row", "tile_col"]
+SLICE_MODES = [("all", "Use all slices, as analysed"),
+               ("drop", "All gels, without their bad slices"),
+               ("good", "Only gels where every slice is good")]
+GEL_FLAG = re.compile(r"the gel has \d+ bad image\(s\)")   # set by the run option 'leave out every gel ...'
 
 
 def load_tiles(paths):
@@ -46,9 +55,70 @@ def load_tiles(paths):
     return t.drop_duplicates(subset=[c for c in KEY if c in t], keep="last").reset_index(drop=True)
 
 
-def select(tiles, exclude_flagged_tiles=True, exclude_qc_files=True):
-    keep = pd.Series(True, index=tiles.index)
+def load_slices(tiles_csv):
+    """Verdict of every image of one run, from the summary spreadsheet beside its tile table:
+    (images: date, sample, file, t_index, z_index, bad; files marked 'check' only because their gel has a bad
+    image). Empty for results without a 'slice quality' sheet (before version 1.6)."""
+    none = pd.DataFrame(columns=["date", "sample", "file", "t_index", "z_index", "bad"]), set()
+    book = re.sub(r"_tiles\.csv$", "_summary.xlsx", tiles_csv)
+    if book == tiles_csv or not os.path.isfile(book):
+        return none
+    text = {"date": str, "sample": str, "file": str}
+    with pd.ExcelFile(book) as x:
+        if "slice quality" not in x.sheet_names:
+            return none
+        q = pd.read_excel(x, sheet_name="slice quality", dtype=text)
+        f = pd.read_excel(x, sheet_name="quality", dtype=text) if "quality" in x.sheet_names else pd.DataFrame()
+    q["bad"] = q["slice_status"].eq("bad")
+    only_gel = set()
+    if "qc_flags" in f:
+        only_gel = {n for n, t in zip(f["file"], f["qc_flags"].fillna(""))
+                    if t and all(GEL_FLAG.fullmatch(p.strip()) for p in str(t).split(";"))}
+    return q[none[0].columns], only_gel
+
+
+def slice_filter(tiles, mode, slices=None, labels=None):
+    """(rows of tiles to keep, notes) for a SLICE_MODES mode. slices: images of load_slices of all sources;
+    labels: {SQ.slice_key: label} given by hand since the run, which win over the run's verdict."""
+    if mode == "all" or not len(tiles):
+        return pd.Series(True, index=tiles.index), []
+    key = ["file", "t_index", "z_index"]
+    img = tiles[["date", "sample"] + key].drop_duplicates(key).assign(bad=np.nan)
+    if slices is not None and len(slices):         # also the images a run left out: they make a gel not good
+        s = slices[slices["file"].isin(set(img["file"]))].assign(bad=lambda d: d["bad"].astype(float))
+        img = pd.concat([img, s], ignore_index=True).drop_duplicates(key, keep="last")
+    names = [SQ.slice_key(*v) for v in img[key].itertuples(index=False)]
+    lab = pd.Series([(labels or {}).get(k) for k in names], index=img.index, dtype=object)
+    img["bad"] = img["bad"].where(lab.isna(), lab.ne(SQ.OK).astype(float))
     notes = []
+    if mode == "drop":
+        state = dict(zip(names, img["bad"]))
+        bad = pd.Series([state[SQ.slice_key(*v)] for v in tiles[key].itertuples(index=False)], index=tiles.index)
+        n, un = int(img["bad"].eq(1).sum()), img.loc[img["bad"].isna(), "file"].nunique()
+        notes.append(f"{n} bad slice(s) left out" if n else "no bad slices found")
+        if un:
+            notes.append(f"{un} file(s) have slices that were never checked; these are included (analyse them again "
+                         "with version 1.6 or later to check them)")
+        return bad.ne(1), notes
+    gel = img["date"].astype(str) + "|" + img["sample"].astype(str)
+    has_bad = set(gel[img["bad"].eq(1)])
+    unknown = set(gel[img["bad"].isna()]) - has_bad
+    g = tiles["date"].astype(str) + "|" + tiles["sample"].astype(str)
+    notes.append(f"{gel.nunique() - len(has_bad) - len(unknown)} of {gel.nunique()} gel(s) have only good slices")
+    if has_bad:
+        notes.append(f"{len(has_bad)} gel(s) with a bad slice left out: "
+                     + ", ".join(sorted(k.split('|')[1] for k in has_bad)))
+    if unknown:
+        notes.append(f"{len(unknown)} gel(s) with slices that were never checked left out (analyse them again with "
+                     "version 1.6 or later): " + ", ".join(sorted(k.split('|')[1] for k in unknown)))
+    return ~g.isin(has_bad | unknown), notes
+
+
+def select(tiles, exclude_flagged_tiles=True, exclude_qc_files=True, slice_mode="all", slices=None, only_gel=(),
+           labels=None):
+    """Tiles to use, and notes on what was left out. only_gel: see load_slices; such files are not left out as
+    'check' when bad slices are handled here."""
+    keep, notes = slice_filter(tiles, slice_mode, slices, labels)
     if exclude_flagged_tiles and "tile_flag" in tiles:
         bad = tiles["tile_flag"].fillna("").astype(str).str.len() > 0
         keep &= ~bad
@@ -56,6 +126,8 @@ def select(tiles, exclude_flagged_tiles=True, exclude_qc_files=True):
             notes.append(f"{int(bad.sum())} dark/blurred tile(s) left out")
     if exclude_qc_files and "qc_status" in tiles:
         bad = tiles["qc_status"].astype(str).eq("check")
+        if slice_mode != "all":
+            bad &= ~tiles["file"].isin(set(only_gel))
         if (bad & keep).any():
             notes.append(f"{tiles.loc[bad, 'file'].nunique()} file(s) marked ‘check’ by the quality check left out")
         keep &= ~bad

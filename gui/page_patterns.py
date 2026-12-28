@@ -22,6 +22,7 @@ from ml import patterns as PT
 from .widgets import Page, button, hint, banner, hbox
 from .widgets import FigurePanel
 from . import ease
+from .slice_labels import load_labels
 from .errors import friendly
 from . import style
 
@@ -66,6 +67,17 @@ class PatternsPage(Page):
         for cb in (self.excl_tiles, self.excl_qc):
             cb.setChecked(True)
             gl.addWidget(cb)
+        self.slice_mode = QComboBox()
+        for k, lab in PT.SLICE_MODES:
+            self.slice_mode.addItem(lab, k)
+        self.slice_mode.setToolTip("Bad slices and time points: as judged by the run (slice quality sheet), corrected "
+                                   "by your current labels on the Quality check page. No new analysis is needed. A gel "
+                                   "is only good if all its loaded files, Before and After, have only good slices.")
+        gl.addWidget(hbox(QLabel("Slices"), self.slice_mode))
+        self.slice_note = hint("")
+        self.slice_note.setVisible(False)
+        gl.addWidget(self.slice_note)
+        self._slices = {}                    # tile table -> (time of its spreadsheet, load_slices)
         cl.addWidget(g)
 
         g = QGroupBox("2. What describes a tile")
@@ -242,10 +254,43 @@ class PatternsPage(Page):
         split.setSizes([500, 820])
         ease.remember("patterns", dict(features=self.feat_list, log_sizes=self.log_sizes, method=self.method,
                                        k=self.k, excl_tiles=self.excl_tiles, excl_qc=self.excl_qc,
+                                       slice_mode=self.slice_mode,
                                        corr_level=self.corr_level, corr_hide=self.corr_hide,
                                        view=self.emb_method, colour=self.emb_color, pair=self.map_pair))
 
+        self.slice_mode.currentIndexChanged.connect(self._slice_mode_changed)
+
     # ------------------------------------------------------------------ data
+    def _select(self):
+        """The tiles to use with the choices of section 1, and notes on what was left out."""
+        mode, parts, only_gel = self.slice_mode.currentData(), [], set()
+        if mode != "all":
+            for p in self.sources:
+                book = p[:-len("_tiles.csv")] + "_summary.xlsx"
+                stamp = os.path.getmtime(book) if os.path.isfile(book) else None
+                if self._slices.get(p, (0,))[0] != stamp or p not in self._slices:
+                    self._slices[p] = (stamp, PT.load_slices(p))
+                s, og = self._slices[p][1]
+                parts.append(s)
+                only_gel = (only_gel - set(s["file"])) | og        # the last table of a file counts, as for tiles
+        slices = pd.concat([s for s in parts if len(s)], ignore_index=True) if any(map(len, parts)) else None
+        labels = load_labels() if mode != "all" else None
+        sel, notes = PT.select(self.tiles, self.excl_tiles.isChecked(), self.excl_qc.isChecked(), mode, slices,
+                               only_gel, labels)
+        self.slice_note.setVisible(mode != "all")
+        if mode != "all":
+            self.slice_note.setText("; ".join(PT.slice_filter(self.tiles, mode, slices, labels)[1]) + ".")
+        return sel, notes
+
+    def _slice_mode_changed(self, *_):
+        self.slice_note.setVisible(False)
+        if not len(self.tiles):
+            return
+        if self.res:                         # types found with other slices must not stay on screen as current
+            self.status.setText("Slice choice changed: click ‘Find tile types’ again. The tile types shown still use "
+                                "the previous choice.")
+        self.find_correlations()
+
     def load_dialog(self):
         start = QSettings().value("plots/last_dir", os.path.expanduser("~"))
         ps, _ = QFileDialog.getOpenFileNames(self, "Tile tables", start, "Tile tables (*_tiles.csv)")
@@ -311,7 +356,9 @@ class PatternsPage(Page):
         absent = [PT.FEAT[it.data(Qt.UserRole)][1] for it in
                   (self.feat_list.item(i) for i in range(self.feat_list.count()))
                   if it.checkState() == Qt.Checked and it.data(Qt.UserRole) not in self.tiles]
-        sel, notes = PT.select(self.tiles, self.excl_tiles.isChecked(), self.excl_qc.isChecked())
+        sel, notes = self._select()
+        if not len(sel):
+            raise ValueError("No tiles are left with the choices in section 1: " + "; ".join(notes) + ".")
         Z, idx, mu, sd = PT.matrix(sel, feats, self.log_sizes.isChecked())
         if len(Z) < 20:
             raise ValueError(f"Only {len(Z)} usable tiles — too few to find types.")
@@ -369,7 +416,8 @@ class PatternsPage(Page):
             return
         finally:
             QGuiApplication.restoreOverrideCursor()
-        self.res = dict(feats=feats, Z=Z, used=used, prof=prof, shares=sh, change=ch, emb=None)
+        self.res = dict(feats=feats, Z=Z, used=used, prof=prof, shares=sh, change=ch, emb=None,
+                        slices=self.slice_mode.currentText(), notes=notes)
         self.status.setText(f"{len(used)} tiles grouped into {self.k.value()} types."
                             + ("\n" + "; ".join(notes) if notes else ""))
         self.draw_profiles()
@@ -391,8 +439,21 @@ class PatternsPage(Page):
         if len(feats) < need:
             self.corr_label.setText("Tick at least two metrics in section 2.")
             return
-        sel, _ = PT.select(self.tiles, self.excl_tiles.isChecked(), self.excl_qc.isChecked())
-        change = self.res["change"] if self.res else None
+        try:
+            sel, notes = self._select()
+        except Exception as e:
+            QMessageBox.warning(self, "Patterns", friendly(e, "Could not read the slice quality sheet."))
+            return
+        choice = self.slice_mode.currentText()
+        # shares of tile types found with another choice of slices do not belong to these tiles
+        change = self.res["change"] if self.res and self.res["slices"] == choice else None
+        if not len(sel):
+            self.corr = None
+            self.corr_label.setText("No tiles are left with the choices in section 1: " + "; ".join(notes) + ".")
+            _fill(self.corr_table, pd.DataFrame(), [])
+            self.corr_fig.clear()
+            self.corr_fig.canvas.draw_idle()
+            return
         QGuiApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             table, data = CR.run(level, sel, feats, change, hide_linked=self.corr_hide.isChecked())
@@ -401,7 +462,7 @@ class PatternsPage(Page):
             QMessageBox.warning(self, "Patterns", f"Correlations failed:\n{e}")
             return
         QGuiApplication.restoreOverrideCursor()
-        self.corr = dict(level=level, table=table, data=data, sel=sel, feats=feats)
+        self.corr = dict(level=level, table=table, data=data, sel=sel, feats=feats, slices=choice, notes=notes)
         lines = CR.headline(table)
         if lines:
             txt = "<b>Strongest correlations</b> — " + self.corr_level.currentText() + ":<ol style='margin:2px'>" \
@@ -543,6 +604,10 @@ class PatternsPage(Page):
                               ("k", self.k.value() if r else ""),
                               ("log scale for sizes", self.log_sizes.isChecked()),
                               ("correlations", self.corr_level.currentText() if self.corr else ""),
+                              ("slices, tile types", r["slices"] if r else ""),
+                              ("left out, tile types", "; ".join(r["notes"]) if r else ""),
+                              ("slices, correlations", self.corr["slices"] if self.corr else ""),
+                              ("left out, correlations", "; ".join(self.corr["notes"]) if self.corr else ""),
                               ("tile tables", "; ".join(self.sources))],
                              columns=["setting", "value"]).to_excel(xw, sheet_name="settings", index=False)
         except Exception as e:
