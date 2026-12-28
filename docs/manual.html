@@ -525,6 +525,12 @@ Patterns page groups all tiles of all images into a few <b>tile types</b> using 
 which file is before or after AMF), then shows how the share of each type changes after AMF and where the types sit.</p>
 <p><b>1. Tiles.</b> The tile tables (<code>mmddyy_tiles.csv</code>) of each run are added automatically; older ones can be loaded.
 Dark or blurred tiles and files marked <i>check</i> are left out by default.</p>
+<p><b>Slices</b> sets what happens to slices and time points judged bad (section 14). <i>Use all slices, as analysed</i> is the
+default. <i>All gels, without their bad slices</i> keeps every gel and leaves out only its bad slices. <i>Only gels where every
+slice is good</i> leaves out a gel if any slice of its loaded Before or After files is bad. The choice also applies to the
+correlations. It uses the <b>slice quality</b> sheet of <code>mmddyy_summary.xlsx</code>, which must stay in the same folder as
+the tile table, and the labels you have given since, so no new analysis is needed. Slices a run already left out cannot come
+back here. Results from before version 1.6 have no slice check: their gels are kept in the second choice and left out in the third.</p>
 <p><b>2. What describes a tile.</b> Default: fiber density, fiber length density, pore size, fiber thickness, alignment S and
 coherency. Fiber segment length (mean) can be added; tiles without a segment are then left out, and tile tables from
 earlier versions do not have it. Reflectance depends on laser power and gain — include it only when those were identical. Size-like numbers are
